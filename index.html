@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>murameshi 売上管理</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>しょぼい居酒屋 murameshi <small>売上・来客管理</small></h1>
+    <nav>
+      <button class="tab active" data-tab="entry">日次入力</button>
+      <button class="tab" data-tab="daily">日別一覧</button>
+      <button class="tab" data-tab="monthly">月次集計</button>
+      <button class="tab" data-tab="data">データ</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- 日次入力 -->
+    <section id="tab-entry" class="panel active">
+      <form id="entry-form">
+        <label class="row">営業日
+          <input type="date" id="f-date" required>
+        </label>
+
+        <h2>支払い方法別 売上（税込・円）</h2>
+        <div id="payment-inputs" class="grid"></div>
+
+        <h2>来客</h2>
+        <div class="grid">
+          <label>来客数（人）<input type="number" id="f-guests" min="0" step="1" inputmode="numeric"></label>
+          <label>組数<input type="number" id="f-groups" min="0" step="1" inputmode="numeric"></label>
+        </div>
+
+        <label class="row">メモ
+          <input type="text" id="f-memo" placeholder="天気・イベントなど">
+        </label>
+
+        <div class="summary" id="entry-summary"></div>
+
+        <div class="actions">
+          <button type="submit" class="primary">保存</button>
+          <button type="button" id="btn-delete" class="danger">この日のデータを削除</button>
+        </div>
+        <p id="entry-msg" class="msg"></p>
+      </form>
+    </section>
+
+    <!-- 日別一覧 -->
+    <section id="tab-daily" class="panel">
+      <label class="row">対象月 <input type="month" id="daily-month"></label>
+      <div class="table-wrap"><table id="daily-table"></table></div>
+    </section>
+
+    <!-- 月次集計 -->
+    <section id="tab-monthly" class="panel">
+      <label class="row">対象月 <input type="month" id="monthly-month"></label>
+      <div id="monthly-kpi" class="kpis"></div>
+      <h2>支払い方法別の内訳</h2>
+      <div class="table-wrap"><table id="monthly-payments"></table></div>
+      <h2>曜日別</h2>
+      <div class="table-wrap"><table id="monthly-weekday"></table></div>
+    </section>
+
+    <!-- データ -->
+    <section id="tab-data" class="panel">
+      <p>データはこの端末のブラウザに保存されます。定期的にバックアップしてください。</p>
+      <div class="actions">
+        <button type="button" id="btn-export-csv">CSVで書き出し（Excel用）</button>
+        <button type="button" id="btn-export-json">バックアップ（JSON）</button>
+        <label class="file-btn">バックアップから復元
+          <input type="file" id="file-import" accept=".json,application/json">
+        </label>
+      </div>
+      <p id="data-msg" class="msg"></p>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
