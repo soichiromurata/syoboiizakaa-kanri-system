@@ -2,81 +2,119 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>murameshi 売上管理</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#b5452b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="murameshi">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>murameshi 売上</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>しょぼい居酒屋 murameshi <small>売上・来客管理</small></h1>
-    <nav>
-      <button class="tab active" data-tab="entry">日次入力</button>
-      <button class="tab" data-tab="daily">日別一覧</button>
-      <button class="tab" data-tab="monthly">月次集計</button>
-      <button class="tab" data-tab="data">データ</button>
-    </nav>
+  <header class="topbar">
+    <h1>しょぼい居酒屋 murameshi</h1>
+    <span id="net-status" class="badge"></span>
   </header>
 
   <main>
-    <!-- 日次入力 -->
-    <section id="tab-entry" class="panel active">
-      <form id="entry-form">
-        <label class="row">営業日
-          <input type="date" id="f-date" required>
+    <!-- 売上入力 -->
+    <section id="view-entry" class="view active">
+      <div class="date-nav">
+        <button type="button" class="icon-btn" data-day="-1" aria-label="前の日">◀</button>
+        <label class="date-label">
+          <input type="date" id="e-date">
+          <span id="e-date-text"></span>
         </label>
+        <button type="button" class="icon-btn" data-day="1" aria-label="次の日">▶</button>
+      </div>
+      <p id="e-state" class="state"></p>
 
-        <h2>支払い方法別 売上（税込・円）</h2>
-        <div id="payment-inputs" class="grid"></div>
+      <form id="entry-form" autocomplete="off">
+        <div class="card" id="pay-list"></div>
 
-        <h2>来客</h2>
-        <div class="grid">
-          <label>来客数（人）<input type="number" id="f-guests" min="0" step="1" inputmode="numeric"></label>
-          <label>組数<input type="number" id="f-groups" min="0" step="1" inputmode="numeric"></label>
+        <div class="card guests">
+          <span class="row-label">客数</span>
+          <div class="stepper">
+            <button type="button" class="step" data-guest="-1" aria-label="1人減らす">−</button>
+            <input type="number" id="e-guests" min="0" step="1" inputmode="numeric" placeholder="0">
+            <button type="button" class="step" data-guest="1" aria-label="1人増やす">＋</button>
+          </div>
         </div>
 
-        <label class="row">メモ
-          <input type="text" id="f-memo" placeholder="天気・イベントなど">
-        </label>
-
-        <div class="summary" id="entry-summary"></div>
-
-        <div class="actions">
-          <button type="submit" class="primary">保存</button>
-          <button type="button" id="btn-delete" class="danger">この日のデータを削除</button>
+        <div class="card">
+          <input type="text" id="e-memo" class="memo" placeholder="メモ（天気・イベントなど）">
         </div>
-        <p id="entry-msg" class="msg"></p>
+
+        <div class="totals" id="e-totals"></div>
+
+        <button type="button" id="open-register" class="secondary wide">レジ金を数える</button>
+
+        <div class="save-bar">
+          <button type="submit" class="primary wide" id="save-btn">スプシに記録</button>
+        </div>
       </form>
     </section>
 
-    <!-- 日別一覧 -->
-    <section id="tab-daily" class="panel">
-      <label class="row">対象月 <input type="month" id="daily-month"></label>
-      <div class="table-wrap"><table id="daily-table"></table></div>
-    </section>
-
-    <!-- 月次集計 -->
-    <section id="tab-monthly" class="panel">
-      <label class="row">対象月 <input type="month" id="monthly-month"></label>
-      <div id="monthly-kpi" class="kpis"></div>
-      <h2>支払い方法別の内訳</h2>
-      <div class="table-wrap"><table id="monthly-payments"></table></div>
-      <h2>曜日別</h2>
-      <div class="table-wrap"><table id="monthly-weekday"></table></div>
-    </section>
-
-    <!-- データ -->
-    <section id="tab-data" class="panel">
-      <p>データはこの端末のブラウザに保存されます。定期的にバックアップしてください。</p>
-      <div class="actions">
-        <button type="button" id="btn-export-csv">CSVで書き出し（Excel用）</button>
-        <button type="button" id="btn-export-json">バックアップ（JSON）</button>
-        <label class="file-btn">バックアップから復元
-          <input type="file" id="file-import" accept=".json,application/json">
-        </label>
+    <!-- 月の記録 -->
+    <section id="view-month" class="view">
+      <div class="date-nav">
+        <button type="button" class="icon-btn" data-month="-1" aria-label="前の月">◀</button>
+        <strong id="m-title"></strong>
+        <button type="button" class="icon-btn" data-month="1" aria-label="次の月">▶</button>
       </div>
-      <p id="data-msg" class="msg"></p>
+      <p id="m-state" class="state"></p>
+      <div id="m-kpis" class="kpis"></div>
+      <h2>支払い方法別</h2>
+      <div id="m-pays" class="card"></div>
+      <h2>日別</h2>
+      <div id="m-days" class="card list"></div>
+      <button type="button" id="m-reload" class="secondary wide">スプシから読み直す</button>
+    </section>
+
+    <!-- レジ金計算 -->
+    <section id="view-register" class="view">
+      <div class="card" id="reg-list"></div>
+      <div class="totals" id="reg-totals"></div>
+      <div class="btn-row">
+        <button type="button" id="reg-clear" class="secondary">0に戻す</button>
+        <button type="button" id="reg-apply" class="primary">差額を現金売上に入れる</button>
+      </div>
+      <p class="hint">釣銭準備金は「設定」で変えられます。数えた枚数はこの端末に残ります。</p>
+    </section>
+
+    <!-- 設定 -->
+    <section id="view-settings" class="view">
+      <form id="settings-form" class="card form">
+        <label>スプシ連携URL（Apps ScriptのウェブアプリURL）
+          <input type="url" id="s-url" placeholder="https://script.google.com/macros/s/.../exec" required>
+        </label>
+        <label>合言葉
+          <input type="text" id="s-key" required autocapitalize="off" spellcheck="false">
+        </label>
+        <label>釣銭準備金（円）
+          <input type="number" id="s-float" min="0" step="1" inputmode="numeric">
+        </label>
+        <button type="submit" class="primary wide">保存して接続テスト</button>
+        <p id="s-msg" class="state"></p>
+      </form>
+      <div class="card form">
+        <p id="q-info"></p>
+        <button type="button" id="q-retry" class="secondary wide">未送信の記録を送る</button>
+      </div>
     </section>
   </main>
+
+  <nav class="tabbar">
+    <button class="tab active" data-view="entry"><span>✎</span>入力</button>
+    <button class="tab" data-view="month"><span>▤</span>月の記録</button>
+    <button class="tab" data-view="register"><span>¥</span>レジ金</button>
+    <button class="tab" data-view="settings"><span>⚙</span>設定</button>
+  </nav>
+
+  <div id="toast" class="toast" role="status"></div>
 
   <script src="app.js"></script>
 </body>

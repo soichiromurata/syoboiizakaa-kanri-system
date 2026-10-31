@@ -1,6 +1,6 @@
 'use strict';
 
-// 支払い方法の定義。増やす場合はここに追加するだけでよい
+// 支払い方法。gas/Code.gs の PAYMENTS と key・label をそろえること
 const PAYMENTS = [
   { key: 'cash', label: '現金' },
   { key: 'credit', label: 'クレジットカード' },
@@ -9,286 +9,543 @@ const PAYMENTS = [
   { key: 'dbarai', label: 'd払い' },
   { key: 'merpay', label: 'メルペイ' },
 ];
+const CASHLESS = PAYMENTS.filter((p) => p.key !== 'cash');
+// 旧形式（Excelから取り込んだ月）のシートは「現金」「現金以外」しか列がない
+const LEGACY_PAYMENTS = [
+  { key: 'cash', label: '現金' },
+  { key: 'cashless', label: '現金以外' },
+];
+const DENOMS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
-const STORAGE_KEY = 'murameshi-sales-v1';
+// この時刻より前は前日の営業日として扱う（深夜営業のため）
+const DAY_CHANGE_HOUR = 5;
 
-// ---------- データ保存 ----------
-// records: { 'YYYY-MM-DD': { payments: {cash: 0, ...}, guests, groups, memo } }
-function loadRecords() {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
-  } catch {
-    return {};
-  }
-}
-function saveRecords(records) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-}
-let records = loadRecords();
+// ---------- 端末内の保存 ----------
+const store = {
+  get(name, fallback) {
+    try {
+      const v = JSON.parse(localStorage.getItem('mm-' + name));
+      return v ?? fallback;
+    } catch {
+      return fallback;
+    }
+  },
+  set(name, value) {
+    try {
+      localStorage.setItem('mm-' + name, JSON.stringify(value));
+    } catch {
+      // 保存できなくても画面は動かす
+    }
+  },
+};
+let settings = store.get('settings', { url: '', key: '', float: 50000 });
+let months = store.get('months', {}); // { 'YYYYMM': { days: [...], fetchedAt } }
+let queue = store.get('queue', []); // 未送信の記録
+let register = store.get('register', {}); // { 金種: 枚数 }
 
 // ---------- 共通 ----------
 const $ = (id) => document.getElementById(id);
 const yen = (n) => '¥' + Math.round(n).toLocaleString('ja-JP');
-const num = (n) => Math.round(n).toLocaleString('ja-JP');
-const pct = (n) => (n * 100).toFixed(1) + '%';
 const toInt = (v) => {
-  const n = parseInt(v, 10);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  const n = parseInt(String(v).replace(/[^\d]/g, ''), 10);
+  return Number.isFinite(n) ? n : 0;
 };
 const escapeHtml = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const kpi = (label, value, cls = '') =>
+  `<div class="kpi ${cls}"><div class="label">${label}</div><div class="value">${value}</div></div>`;
 
-function todayStr() {
+function fmtDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function parseDate(s) {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+function addDays(s, n) {
+  const d = parseDate(s);
+  d.setDate(d.getDate() + n);
+  return fmtDate(d);
+}
+function businessToday() {
   const d = new Date();
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 10);
+  if (d.getHours() < DAY_CHANGE_HOUR) d.setDate(d.getDate() - 1);
+  return fmtDate(d);
 }
-function weekdayOf(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(y, m - 1, d).getDay();
-}
-function totalOf(rec) {
-  return PAYMENTS.reduce((s, p) => s + (rec.payments[p.key] || 0), 0);
-}
-function datesInMonth(month) {
-  return Object.keys(records).filter((d) => d.startsWith(month + '-')).sort();
-}
-function kpi(label, value) {
-  return `<div class="kpi"><div class="label">${label}</div><div class="value">${value}</div></div>`;
+const ymOf = (date) => date.slice(0, 7).replace('-', '');
+const salesOf = (day) => (day.cash || 0) + (day.cashless || 0);
+
+let toastTimer;
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
 }
 
-// ---------- タブ ----------
-document.querySelectorAll('.tab').forEach((btn) => {
-  btn.addEventListener('click', () => showTab(btn.dataset.tab));
-});
-function showTab(name) {
-  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
-  document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + name));
-  if (name === 'daily') renderDaily();
-  if (name === 'monthly') renderMonthly();
+// ---------- スプシ連携（Apps Script） ----------
+class ApiError extends Error {}
+
+async function api(method, params) {
+  if (!settings.url || !settings.key) throw new ApiError('「設定」でスプシ連携URLと合言葉を入れてください');
+  let res;
+  try {
+    if (method === 'GET') {
+      const qs = new URLSearchParams({ ...params, key: settings.key });
+      res = await fetch(`${settings.url}?${qs}`);
+    } else {
+      // Content-Type を付けない（text/plain になる）ことで、Apps Script でも CORS が通る
+      res = await fetch(settings.url, { method: 'POST', body: JSON.stringify({ ...params, key: settings.key }) });
+    }
+  } catch {
+    throw new Error('network');
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    throw new ApiError('スプシから正しい返事がありません。URLとデプロイ設定（アクセス：全員）を確認してください');
+  }
+  if (!data.ok) throw new ApiError(data.error || 'スプシ側でエラーが起きました');
+  return data;
 }
 
-// ---------- 日次入力 ----------
-$('payment-inputs').innerHTML = PAYMENTS.map(
-  (p) => `<label>${p.label}<input type="number" min="0" step="1" inputmode="numeric" data-pay="${p.key}"></label>`
-).join('');
-
-function readForm() {
-  const payments = {};
-  document.querySelectorAll('[data-pay]').forEach((el) => (payments[el.dataset.pay] = toInt(el.value)));
-  return {
-    payments,
-    guests: toInt($('f-guests').value),
-    groups: toInt($('f-groups').value),
-    memo: $('f-memo').value.trim(),
-  };
+async function fetchMonth(ym) {
+  const data = await api('GET', { action: 'month', ym });
+  months[ym] = { days: data.days, fetchedAt: Date.now() };
+  store.set('months', months);
+  return months[ym];
 }
 
-function fillForm(date) {
-  const rec = records[date];
+// その日のデータ（未送信 > スプシのキャッシュ の順）
+function dayData(date) {
+  const q = queue.find((e) => e.date === date);
+  if (q) return { ...q, pending: true };
+  const m = months[ymOf(date)];
+  return m && m.days.find((d) => d.date === date);
+}
+function isLegacyMonth(ym) {
+  const m = months[ym];
+  return !!(m && m.days.length && m.days[0].hasBreakdown === false);
+}
+
+function enqueue(entry) {
+  queue = queue.filter((e) => e.date !== entry.date).concat(entry);
+  store.set('queue', queue);
+}
+
+let flushing = false;
+async function flushQueue() {
+  if (flushing || !queue.length) return updateBadge();
+  flushing = true;
+  let error = null;
+  try {
+    while (queue.length) {
+      const entry = queue[0];
+      await api('POST', { action: 'save', entry });
+      queue.shift();
+      store.set('queue', queue);
+      applyToCache(entry);
+    }
+  } catch (err) {
+    error = err;
+  } finally {
+    flushing = false;
+    updateBadge();
+  }
+  if (error instanceof ApiError) toast(error.message);
+  return error;
+}
+
+// 送信できた記録を手元の月データにも反映する（読み直さなくても表示が合うように）
+function applyToCache(entry) {
+  const ym = ymOf(entry.date);
+  const m = (months[ym] ||= { days: [], fetchedAt: 0 });
+  let day = m.days.find((d) => d.date === entry.date);
+  if (!day) {
+    // 月シートがその場で作られた場合など
+    day = { date: entry.date, hasBreakdown: !isLegacyMonth(ym) };
+    m.days.push(day);
+    m.days.sort((a, b) => a.date.localeCompare(b.date));
+  }
+  PAYMENTS.forEach((p) => (day[p.key] = entry[p.key] || 0));
+  day.cashless = entry.cashless ?? CASHLESS.reduce((s, p) => s + (entry[p.key] || 0), 0);
+  day.guests = entry.guests;
+  day.memo = entry.memo;
+  day.recorded = true;
+  store.set('months', months);
+}
+
+function updateBadge() {
+  const el = $('net-status');
+  if (!navigator.onLine) el.textContent = 'オフライン';
+  else if (queue.length) el.textContent = `未送信 ${queue.length}件`;
+  else el.textContent = '';
+  $('q-info').textContent = queue.length
+    ? `未送信の記録が ${queue.length} 件あります（${queue.map((e) => e.date.slice(5)).join('、')}）`
+    : '未送信の記録はありません';
+  $('q-retry').disabled = !queue.length;
+}
+
+// ---------- 画面切り替え ----------
+function showView(name) {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === name));
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
+  window.scrollTo(0, 0);
+  if (name === 'month') renderMonth(true);
+  if (name === 'register') renderRegister();
+}
+document.querySelectorAll('.tab').forEach((t) =>
+  t.addEventListener('click', () => {
+    if (t.dataset.view === 'month') viewYm = ymOf(currentDate);
+    showView(t.dataset.view);
+  })
+);
+
+// ---------- 売上入力 ----------
+let currentDate = businessToday();
+let dirty = false; // 入力途中ならスプシの値で上書きしない
+
+function paymentsFor(date) {
+  return isLegacyMonth(ymOf(date)) ? LEGACY_PAYMENTS : PAYMENTS;
+}
+
+function renderPayInputs(date) {
+  $('pay-list').innerHTML = paymentsFor(date)
+    .map(
+      (p) => `<label class="pay-row"><span class="row-label">${p.label}</span>
+        <span class="yen"><input type="text" inputmode="numeric" data-pay="${p.key}" placeholder="0"></span></label>`
+    )
+    .join('');
+}
+
+function readEntry() {
+  const entry = { date: currentDate, guests: toInt($('e-guests').value), memo: $('e-memo').value.trim() };
+  PAYMENTS.forEach((p) => (entry[p.key] = 0));
+  document.querySelectorAll('[data-pay]').forEach((el) => (entry[el.dataset.pay] = toInt(el.value)));
+  if (entry.cashless === undefined) entry.cashless = CASHLESS.reduce((s, p) => s + entry[p.key], 0);
+  return entry;
+}
+
+function loadDay(force) {
+  if (dirty && !force) return renderEntryState();
+  const date = currentDate;
+  const d = parseDate(date);
+  $('e-date').value = date;
+  $('e-date-text').textContent = `${d.getMonth() + 1}月${d.getDate()}日（${WEEKDAYS[d.getDay()]}）`;
+  renderPayInputs(date);
+  const day = dayData(date);
+  const has = day && (day.recorded || day.pending);
   document.querySelectorAll('[data-pay]').forEach((el) => {
-    el.value = rec && rec.payments[el.dataset.pay] ? rec.payments[el.dataset.pay] : '';
+    const v = has ? day[el.dataset.pay] : 0;
+    el.value = v ? Number(v).toLocaleString('ja-JP') : '';
   });
-  $('f-guests').value = rec && rec.guests ? rec.guests : '';
-  $('f-groups').value = rec && rec.groups ? rec.groups : '';
-  $('f-memo').value = rec ? rec.memo || '' : '';
-  $('btn-delete').style.display = rec ? '' : 'none';
-  $('entry-msg').textContent = rec ? 'この日は入力済みです。修正して保存できます。' : '';
-  updateEntrySummary();
+  $('e-guests').value = has && day.guests ? day.guests : '';
+  $('e-memo').value = has ? day.memo || '' : '';
+  dirty = false;
+  renderEntryState();
+  renderTotals();
 }
 
-function updateEntrySummary() {
-  const rec = readForm();
-  const total = totalOf(rec);
-  const cashless = total - rec.payments.cash;
-  $('entry-summary').innerHTML =
-    kpi('売上合計', yen(total)) +
-    kpi('うちキャッシュレス', `${yen(cashless)}<small> (${total ? pct(cashless / total) : '-'})</small>`) +
-    kpi('客単価', rec.guests ? yen(total / rec.guests) : '-') +
-    kpi('組単価', rec.groups ? yen(total / rec.groups) : '-');
+function renderEntryState() {
+  const el = $('e-state');
+  const day = dayData(currentDate);
+  const ym = ymOf(currentDate);
+  let text = '', cls = '';
+  if (day && day.pending) [text, cls] = ['未送信です（電波が戻ったら自動で送ります）', 'warn'];
+  else if (day && day.recorded) [text, cls] = ['スプシに記録済み（直して記録し直せます）', 'ok'];
+  else if (months[ym]) text = 'まだ記録されていません';
+  else text = settings.url ? 'スプシを確認中…' : '「設定」でスプシと接続してください';
+  if (isLegacyMonth(ym)) text += ' ／ この月は旧形式のシートです';
+  if (dirty) [text, cls] = ['入力中（まだ記録していません）', 'warn'];
+  el.textContent = text;
+  el.className = 'state ' + cls;
 }
 
-$('f-date').addEventListener('change', () => fillForm($('f-date').value));
+function renderTotals() {
+  const e = readEntry();
+  const sales = e.cash + e.cashless;
+  $('e-totals').innerHTML =
+    kpi('店舗売上', yen(sales), 'main') +
+    kpi('現金', yen(e.cash)) +
+    kpi('現金以外', yen(e.cashless)) +
+    kpi('客単価', e.guests ? yen(sales / e.guests) : '-');
+}
+
+async function changeDate(date) {
+  currentDate = date;
+  dirty = false;
+  loadDay(true);
+  const ym = ymOf(date);
+  const m = months[ym];
+  if (settings.url && (!m || Date.now() - m.fetchedAt > 60 * 1000)) {
+    try {
+      await fetchMonth(ym);
+    } catch (err) {
+      if (err instanceof ApiError) toast(err.message);
+    }
+    if (currentDate === date) loadDay(false);
+  }
+}
+
+document.querySelectorAll('[data-day]').forEach((b) =>
+  b.addEventListener('click', () => changeDate(addDays(currentDate, Number(b.dataset.day))))
+);
+$('e-date').addEventListener('change', () => $('e-date').value && changeDate($('e-date').value));
+
 $('entry-form').addEventListener('input', (e) => {
-  if (e.target.id !== 'f-date') updateEntrySummary();
+  if (e.target.dataset.pay !== undefined) {
+    // 3桁区切りで見やすくする
+    const n = toInt(e.target.value);
+    e.target.value = e.target.value === '' ? '' : n.toLocaleString('ja-JP');
+  }
+  dirty = true;
+  renderEntryState();
+  renderTotals();
 });
-$('entry-form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const date = $('f-date').value;
-  if (!date) return;
-  records[date] = readForm();
-  saveRecords(records);
-  $('btn-delete').style.display = '';
-  $('entry-msg').textContent = `${date} のデータを保存しました（合計 ${yen(totalOf(records[date]))}）`;
-});
-$('btn-delete').addEventListener('click', () => {
-  const date = $('f-date').value;
-  if (!records[date] || !confirm(`${date} のデータを削除しますか？`)) return;
-  delete records[date];
-  saveRecords(records);
-  fillForm(date);
-  $('entry-msg').textContent = `${date} のデータを削除しました`;
+document.querySelectorAll('[data-guest]').forEach((b) =>
+  b.addEventListener('click', () => {
+    $('e-guests').value = Math.max(0, toInt($('e-guests').value) + Number(b.dataset.guest)) || '';
+    dirty = true;
+    renderEntryState();
+    renderTotals();
+  })
+);
+// 金額欄をタップしたら全選択して、そのまま打ち直せるように
+document.addEventListener('focusin', (e) => {
+  if (e.target.matches('[data-pay], #e-guests, .reg-row input')) setTimeout(() => e.target.select(), 0);
 });
 
-// ---------- 日別一覧 ----------
-function renderDaily() {
-  const month = $('daily-month').value;
-  const dates = datesInMonth(month);
-  const head =
-    '<tr><th>日付</th>' +
-    PAYMENTS.map((p) => `<th>${p.label}</th>`).join('') +
-    '<th>合計</th><th>来客数</th><th>組数</th><th>客単価</th><th>メモ</th></tr>';
-  if (!dates.length) {
-    $('daily-table').innerHTML = head + `<tr><td colspan="${PAYMENTS.length + 6}">データがありません</td></tr>`;
+$('entry-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const entry = readEntry();
+  if (!settings.url) {
+    toast('先に「設定」でスプシと接続してください');
+    return showView('settings');
+  }
+  const btn = $('save-btn');
+  btn.disabled = true;
+  btn.textContent = '記録中…';
+  enqueue(entry);
+  const err = await flushQueue();
+  btn.disabled = false;
+  btn.textContent = 'スプシに記録';
+  if (!err) {
+    dirty = false;
+    toast(`${entry.date.slice(5).replace('-', '/')} を記録しました（${yen(entry.cash + entry.cashless)}・${entry.guests}人）`);
+  } else if (!(err instanceof ApiError)) {
+    dirty = false;
+    toast('電波がないので端末に保存しました。つながったら自動で送ります');
+  }
+  renderEntryState();
+});
+
+$('open-register').addEventListener('click', () => showView('register'));
+
+// ---------- 月の記録 ----------
+let viewYm = ymOf(currentDate);
+
+async function renderMonth(refresh) {
+  const ym = viewYm;
+  $('m-title').textContent = `${ym.slice(0, 4)}年${Number(ym.slice(4))}月`;
+  drawMonth(ym);
+  if (!refresh || !settings.url) return;
+  const m = months[ym];
+  if (m && Date.now() - m.fetchedAt < 60 * 1000 && refresh !== 'force') return;
+  $('m-state').textContent = 'スプシから読み込み中…';
+  $('m-state').className = 'state';
+  try {
+    await fetchMonth(ym);
+    if (viewYm === ym) drawMonth(ym);
+  } catch (err) {
+    $('m-state').textContent = err instanceof ApiError ? err.message : '電波がないため、前回読み込んだ内容を表示しています';
+    $('m-state').className = 'state warn';
+  }
+}
+
+function drawMonth(ym) {
+  const m = months[ym];
+  const state = $('m-state');
+  if (!m) {
+    state.textContent = settings.url ? 'この月のデータはまだ読み込んでいません' : '「設定」でスプシと接続してください';
+    state.className = 'state';
+    $('m-kpis').innerHTML = $('m-pays').innerHTML = '';
+    $('m-days').innerHTML = '<div class="empty">データがありません</div>';
     return;
   }
-  const sum = { payments: {}, guests: 0, groups: 0 };
-  PAYMENTS.forEach((p) => (sum.payments[p.key] = 0));
-  const rows = dates.map((d) => {
-    const r = records[d];
-    const total = totalOf(r);
-    PAYMENTS.forEach((p) => (sum.payments[p.key] += r.payments[p.key] || 0));
-    sum.guests += r.guests;
-    sum.groups += r.groups;
-    return (
-      `<tr class="clickable" data-date="${d}"><td>${d.slice(5)}(${WEEKDAYS[weekdayOf(d)]})</td>` +
-      PAYMENTS.map((p) => `<td class="num">${num(r.payments[p.key] || 0)}</td>`).join('') +
-      `<td class="num"><b>${num(total)}</b></td><td class="num">${r.guests}</td><td class="num">${r.groups}</td>` +
-      `<td class="num">${r.guests ? num(total / r.guests) : '-'}</td><td>${escapeHtml(r.memo || '')}</td></tr>`
-    );
-  });
-  const sumTotal = totalOf(sum);
-  const totalRow =
-    '<tr class="total"><td>合計</td>' +
-    PAYMENTS.map((p) => `<td class="num">${num(sum.payments[p.key])}</td>`).join('') +
-    `<td class="num">${num(sumTotal)}</td><td class="num">${sum.guests}</td><td class="num">${sum.groups}</td>` +
-    `<td class="num">${sum.guests ? num(sumTotal / sum.guests) : '-'}</td><td></td></tr>`;
-  $('daily-table').innerHTML = head + rows.join('') + totalRow;
-}
-$('daily-month').addEventListener('change', renderDaily);
-$('daily-table').addEventListener('click', (e) => {
-  const tr = e.target.closest('tr[data-date]');
-  if (!tr) return;
-  $('f-date').value = tr.dataset.date;
-  fillForm(tr.dataset.date);
-  showTab('entry');
-});
+  // 未送信の記録も重ねて表示する
+  const days = m.days.map((d) => dayData(d.date) || d);
+  const open = days.filter((d) => salesOf(d) > 0 || d.guests > 0);
+  const total = open.reduce((s, d) => s + salesOf(d), 0);
+  const guests = open.reduce((s, d) => s + d.guests, 0);
+  const pending = days.filter((d) => d.pending).length;
 
-// ---------- 月次集計 ----------
-function renderMonthly() {
-  const month = $('monthly-month').value;
-  const dates = datesInMonth(month);
-  const byPay = {};
-  PAYMENTS.forEach((p) => (byPay[p.key] = { amount: 0, days: 0 }));
-  const byWeekday = WEEKDAYS.map(() => ({ days: 0, sales: 0, guests: 0 }));
-  let total = 0, guests = 0, groups = 0;
+  state.textContent =
+    `${new Date(m.fetchedAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} に読み込み` +
+    (pending ? `（未送信 ${pending}件を含む）` : '');
+  state.className = 'state' + (pending ? ' warn' : '');
 
-  dates.forEach((d) => {
-    const r = records[d];
-    const t = totalOf(r);
-    PAYMENTS.forEach((p) => {
-      const v = r.payments[p.key] || 0;
-      byPay[p.key].amount += v;
-      if (v > 0) byPay[p.key].days++;
-    });
-    const w = byWeekday[weekdayOf(d)];
-    w.days++;
-    w.sales += t;
-    w.guests += r.guests;
-    total += t;
-    guests += r.guests;
-    groups += r.groups;
-  });
-
-  const days = dates.length;
-  const cashless = total - byPay.cash.amount;
-  $('monthly-kpi').innerHTML =
-    kpi('売上合計', yen(total)) +
-    kpi('営業日数', days + '日') +
-    kpi('来客数', num(guests) + '人') +
-    kpi('組数', num(groups) + '組') +
+  $('m-kpis').innerHTML =
+    kpi('売上合計', yen(total), 'main') +
+    kpi('客数', guests.toLocaleString('ja-JP') + '人') +
     kpi('客単価', guests ? yen(total / guests) : '-') +
-    kpi('1日平均売上', days ? yen(total / days) : '-') +
-    kpi('1日平均来客', days ? (guests / days).toFixed(1) + '人' : '-') +
-    kpi('キャッシュレス比率', total ? pct(cashless / total) : '-');
+    kpi('営業日数', open.length + '日') +
+    kpi('1日平均売上', open.length ? yen(total / open.length) : '-');
 
-  const maxPay = Math.max(1, ...PAYMENTS.map((p) => byPay[p.key].amount));
-  $('monthly-payments').innerHTML =
-    '<tr><th>支払い方法</th><th>売上</th><th>構成比</th><th style="width:30%;min-width:80px"></th><th>利用日数</th></tr>' +
-    PAYMENTS.map((p) => {
-      const a = byPay[p.key].amount;
-      return (
-        `<tr><td>${p.label}</td><td class="num">${yen(a)}</td><td class="num">${total ? pct(a / total) : '-'}</td>` +
-        `<td><div class="bar" style="width:${(a / maxPay) * 100}%"></div></td><td class="num">${byPay[p.key].days}日</td></tr>`
-      );
-    }).join('') +
-    `<tr class="total"><td>合計</td><td class="num">${yen(total)}</td><td class="num">${total ? '100.0%' : '-'}</td><td></td><td></td></tr>`;
+  const legacy = isLegacyMonth(ym);
+  const pays = legacy ? LEGACY_PAYMENTS : PAYMENTS;
+  const sums = pays.map((p) => days.reduce((s, d) => s + (d[p.key] || 0), 0));
+  const max = Math.max(1, ...sums);
+  $('m-pays').innerHTML =
+    pays
+      .map(
+        (p, i) => `<div class="bar-row"><span>${p.label}</span>
+          <div class="bar-track"><div class="bar" style="width:${(sums[i] / max) * 100}%"></div></div>
+          <span class="num">${yen(sums[i])}<br><span class="sub">${total ? ((sums[i] / total) * 100).toFixed(1) : '0.0'}%</span></span></div>`
+      )
+      .join('') + (legacy ? '<p class="hint" style="padding:0 12px">この月は旧形式のため内訳はありません</p>' : '');
 
-  $('monthly-weekday').innerHTML =
-    '<tr><th>曜日</th><th>営業日数</th><th>平均売上</th><th>平均来客</th><th>客単価</th></tr>' +
-    [1, 2, 3, 4, 5, 6, 0]
-      .map((i) => {
-        const w = byWeekday[i];
-        return (
-          `<tr><td>${WEEKDAYS[i]}</td><td class="num">${w.days}</td>` +
-          `<td class="num">${w.days ? yen(w.sales / w.days) : '-'}</td>` +
-          `<td class="num">${w.days ? (w.guests / w.days).toFixed(1) : '-'}</td>` +
-          `<td class="num">${w.guests ? yen(w.sales / w.guests) : '-'}</td></tr>`
-        );
-      })
-      .join('');
+  $('m-days').innerHTML = open.length
+    ? open
+        .map((d) => {
+          const dt = parseDate(d.date);
+          const wd = dt.getDay();
+          return `<button type="button" class="day" data-date="${d.date}">
+            <span class="wd-${wd}">${dt.getMonth() + 1}/${dt.getDate()}（${WEEKDAYS[wd]}）</span>
+            <span class="sub">${d.guests}人${d.guests ? '・単価' + yen(salesOf(d) / d.guests) : ''}${d.pending ? '・未送信' : ''}${d.memo ? '・' + escapeHtml(d.memo) : ''}</span>
+            <span class="num"><b>${yen(salesOf(d))}</b></span></button>`;
+        })
+        .join('')
+    : '<div class="empty">この月の記録はまだありません</div>';
 }
-$('monthly-month').addEventListener('change', renderMonthly);
 
-// ---------- データ入出力 ----------
-function download(filename, content, type) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+document.querySelectorAll('[data-month]').forEach((b) =>
+  b.addEventListener('click', () => {
+    const d = parseDate(viewYm.slice(0, 4) + '-' + viewYm.slice(4) + '-01');
+    d.setMonth(d.getMonth() + Number(b.dataset.month));
+    viewYm = ymOf(fmtDate(d));
+    renderMonth(true);
+  })
+);
+$('m-reload').addEventListener('click', () => renderMonth('force'));
+$('m-days').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-date]');
+  if (!btn) return;
+  showView('entry');
+  changeDate(btn.dataset.date);
+});
+
+// ---------- レジ金計算 ----------
+$('reg-list').innerHTML = DENOMS.map(
+  (d) => `<div class="reg-row">
+    <span class="denom">${d.toLocaleString('ja-JP')}円</span>
+    <div class="stepper">
+      <button type="button" class="step" data-reg-step="-1" data-denom="${d}" aria-label="1枚減らす">−</button>
+      <input type="text" inputmode="numeric" data-denom="${d}" placeholder="0">
+      <button type="button" class="step" data-reg-step="1" data-denom="${d}" aria-label="1枚増やす">＋</button>
+    </div>
+    <span class="amount" id="reg-amt-${d}"></span>
+  </div>`
+).join('');
+
+function registerTotal() {
+  return DENOMS.reduce((s, d) => s + d * (register[d] || 0), 0);
 }
-$('btn-export-csv').addEventListener('click', () => {
-  const csvCell = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const header = ['日付', '曜日', ...PAYMENTS.map((p) => p.label), '合計', '来客数', '組数', 'メモ'];
-  const lines = Object.keys(records).sort().map((d) => {
-    const r = records[d];
-    return [d, WEEKDAYS[weekdayOf(d)], ...PAYMENTS.map((p) => r.payments[p.key] || 0), totalOf(r), r.guests, r.groups, r.memo || '']
-      .map(csvCell)
-      .join(',');
+
+function renderRegister() {
+  DENOMS.forEach((d) => {
+    const input = document.querySelector(`input[data-denom="${d}"]`);
+    if (document.activeElement !== input) input.value = register[d] ? register[d] : '';
+    $('reg-amt-' + d).textContent = register[d] ? yen(d * register[d]) : '';
   });
-  // BOM付きにしてExcelで文字化けしないようにする
-  download(`murameshi-sales-${todayStr()}.csv`, '﻿' + [header.map(csvCell).join(','), ...lines].join('\r\n'), 'text/csv');
-  $('data-msg').textContent = `${lines.length}日分をCSVに書き出しました`;
+  const total = registerTotal();
+  const float = Number(settings.float) || 0;
+  const diff = total - float;
+  const entered = readEntry().cash;
+  $('reg-totals').innerHTML =
+    kpi('レジの現金 合計', yen(total), 'main') +
+    kpi('釣銭準備金', yen(float)) +
+    kpi('差額（現金売上）', (diff < 0 ? '−' : '') + yen(Math.abs(diff))) +
+    kpi('入力した現金売上との差', entered ? (diff - entered >= 0 ? '+' : '−') + yen(Math.abs(diff - entered)) : '-');
+}
+
+$('reg-list').addEventListener('input', (e) => {
+  const d = e.target.dataset.denom;
+  if (!d) return;
+  register[d] = toInt(e.target.value);
+  store.set('register', register);
+  renderRegister();
 });
-$('btn-export-json').addEventListener('click', () => {
-  download(`murameshi-backup-${todayStr()}.json`, JSON.stringify(records, null, 2), 'application/json');
-  $('data-msg').textContent = 'バックアップを書き出しました';
+$('reg-list').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-reg-step]');
+  if (!b) return;
+  const d = b.dataset.denom;
+  register[d] = Math.max(0, (register[d] || 0) + Number(b.dataset.regStep));
+  store.set('register', register);
+  renderRegister();
 });
-$('file-import').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
+$('reg-clear').addEventListener('click', () => {
+  if (!confirm('数えた枚数をすべて0に戻しますか？')) return;
+  register = {};
+  store.set('register', register);
+  renderRegister();
+});
+$('reg-apply').addEventListener('click', () => {
+  const diff = registerTotal() - (Number(settings.float) || 0);
+  if (diff < 0) return toast('レジの現金が釣銭準備金より少ないです。枚数を確認してください');
+  showView('entry');
+  const input = document.querySelector('[data-pay="cash"]');
+  input.value = diff.toLocaleString('ja-JP');
+  dirty = true;
+  renderEntryState();
+  renderTotals();
+  toast(`現金売上に ${yen(diff)} を入れました。確認して「スプシに記録」を押してください`);
+});
+
+// ---------- 設定 ----------
+function fillSettings() {
+  $('s-url').value = settings.url;
+  $('s-key').value = settings.key;
+  $('s-float').value = settings.float;
+}
+$('settings-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  settings = { url: $('s-url').value.trim(), key: $('s-key').value.trim(), float: toInt($('s-float').value) };
+  store.set('settings', settings);
+  const msg = $('s-msg');
+  msg.textContent = '接続テスト中…';
+  msg.className = 'state';
   try {
-    const data = JSON.parse(await file.text());
-    const valid = data && typeof data === 'object' &&
-      Object.entries(data).every(([k, v]) => /^\d{4}-\d{2}-\d{2}$/.test(k) && v && typeof v.payments === 'object');
-    if (!valid) throw new Error('形式が正しくありません');
-    const count = Object.keys(data).length;
-    if (!confirm(`${count}日分のデータを復元します。同じ日付のデータは上書きされます。よろしいですか？`)) return;
-    records = { ...records, ...data };
-    saveRecords(records);
-    fillForm($('f-date').value);
-    $('data-msg').textContent = `${count}日分を復元しました`;
+    const data = await api('GET', { action: 'ping' });
+    msg.textContent = `接続できました：「${data.name}」`;
+    msg.className = 'state ok';
+    months = {};
+    store.set('months', months);
+    flushQueue();
+    changeDate(currentDate);
   } catch (err) {
-    $('data-msg').textContent = '復元に失敗しました: ' + err.message;
+    msg.textContent = err instanceof ApiError ? err.message : '接続できません。電波とURLを確認してください';
+    msg.className = 'state err';
   }
 });
+$('q-retry').addEventListener('click', async () => {
+  const err = await flushQueue();
+  if (!err) toast('未送信の記録を送りました');
+  else if (!(err instanceof ApiError)) toast('まだ電波がつながりません');
+  loadDay(false);
+});
 
-// ---------- 初期化 ----------
-const today = todayStr();
-$('f-date').value = today;
-$('daily-month').value = today.slice(0, 7);
-$('monthly-month').value = today.slice(0, 7);
-fillForm(today);
+// ---------- 起動 ----------
+window.addEventListener('online', () => flushQueue().then(() => loadDay(false)));
+window.addEventListener('offline', updateBadge);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') flushQueue();
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+fillSettings();
+updateBadge();
+changeDate(currentDate);
+flushQueue();
+if (!settings.url) showView('settings');
