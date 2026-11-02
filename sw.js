@@ -1,6 +1,6 @@
 // 画面のファイルを端末にキャッシュして、電波がなくても開けるようにする。
 // ファイルを更新したら VERSION を上げること。
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = 'murameshi-' + VERSION;
 const FILES = [
   './',
@@ -10,7 +10,9 @@ const FILES = [
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',
+  'icons/icon-maskable-512.png',
   'icons/apple-touch-icon.png',
+  'icons/favicon.png',
 ];
 
 self.addEventListener('install', (e) => {
