@@ -151,7 +151,9 @@ function createMonthSheet_(ss, ym) {
   const year = Number(ym.slice(0, 4));
   const month = Number(ym.slice(4, 6));
   const daysInMonth = new Date(year, month, 0).getDate();
-  const sheet = ss.insertSheet(ym, 0);
+  // 古い月→新しい月の順に並ぶよう、自分より前の月のシートの後ろに入れる
+  const position = ss.getSheets().filter((s) => /^\d{6}$/.test(s.getName()) && s.getName() < ym).length;
+  const sheet = ss.insertSheet(ym, position);
   const col = (label) => HEADERS.indexOf(label) + 1;
   const letter = (label) => columnLetter_(col(label));
   const lastDayRow = FIRST_DAY_ROW + daysInMonth - 1;
