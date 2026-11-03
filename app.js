@@ -144,7 +144,8 @@ async function flushQueue() {
     while (queue.length) {
       const entry = queue[0];
       await api('POST', { action: 'save', entry });
-      queue.shift();
+      // 送信中に同じ日の新しい記録が入っていても消さないよう、送った分だけを取り除く
+      queue = queue.filter((e) => e !== entry);
       store.set('queue', queue);
       applyToCache(entry);
     }
@@ -186,6 +187,7 @@ function updateBadge() {
     ? `未送信の記録が ${queue.length} 件あります（${queue.map((e) => e.date.slice(5)).join('、')}）`
     : '未送信の記録はありません';
   $('q-retry').disabled = !queue.length;
+  if ($('view-event').classList.contains('active')) renderEventDay();
 }
 
 // ---------- 画面切り替え ----------
@@ -195,6 +197,7 @@ function showView(name) {
   window.scrollTo(0, 0);
   if (name === 'month') renderMonth(true);
   if (name === 'register') renderRegister();
+  if (name === 'event') renderEvent();
 }
 document.querySelectorAll('.tab').forEach((t) =>
   t.addEventListener('click', () => {
@@ -501,6 +504,266 @@ $('reg-apply').addEventListener('click', () => {
   renderEntryState();
   renderTotals();
   toast(`現金売上に ${yen(diff)} を入れました。確認して「スプシに記録」を押してください`);
+});
+
+// ---------- イベント（祭りなどでの販売） ----------
+// 会計のたびに、その日の合計をスプシに記録する（全額現金、1回の会計＝客数1人）
+const QTY_CHOICES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+let ev = store.get('event', {
+  menu: [
+    { name: '唐揚げ', price: 700 },
+    { name: 'ビール', price: 500 },
+    { name: 'ハイボール', price: 500 },
+  ],
+  days: {}, // { 'YYYY-MM-DD': [{ time, items: [{ name, price, qty }], total }] }
+});
+let cart = [];
+let qtyItem = null;
+const saveEv = () => store.set('event', ev);
+const evDate = () => businessToday();
+const sumItems = (items) => items.reduce((s, i) => s + i.price * i.qty, 0);
+const sellable = () => ev.menu.filter((m) => m.name.trim() && m.price > 0);
+
+function renderEvent() {
+  const date = evDate();
+  const d = parseDate(date);
+  $('ev-title').textContent = `${d.getMonth() + 1}月${d.getDate()}日（${WEEKDAYS[d.getDay()]}）のイベント`;
+  const items = sellable();
+  if (!items.length) $('ev-setup').hidden = false;
+  if (!$('ev-setup').hidden) renderMenuEdit();
+  const inCart = (name) => cart.filter((c) => c.name === name).reduce((s, c) => s + c.qty, 0);
+  $('ev-items').innerHTML = items
+    .map(
+      (m, i) => `<button type="button" class="ev-item" data-item="${ev.menu.indexOf(m)}">
+        <span class="name">${escapeHtml(m.name)}</span><span class="price">${yen(m.price)}</span>
+        <span class="count">${inCart(m.name) ? `カゴに${inCart(m.name)}個` : '&nbsp;'}</span></button>`
+    )
+    .join('');
+  renderCart();
+  renderEventDay();
+}
+
+function renderCart() {
+  $('ev-cart-lines').innerHTML = cart.length
+    ? cart
+        .map(
+          (c, i) => `<div class="ev-line"><span><b>${escapeHtml(c.name)}</b><br><span class="sub">${yen(c.price)}</span></span>
+          <div class="stepper"><button type="button" class="step" data-cart="${i}" data-step="-1" aria-label="1つ減らす">−</button>
+          <input type="text" value="${c.qty}" readonly tabindex="-1">
+          <button type="button" class="step" data-cart="${i}" data-step="1" aria-label="1つ増やす">＋</button></div>
+          <span class="num"><b>${yen(c.price * c.qty)}</b></span></div>`
+        )
+        .join('')
+    : '<div class="empty">メニューをタップして選んでください</div>';
+  const total = sumItems(cart);
+  $('ev-cart-total').textContent = yen(total);
+  const paid = toInt($('ev-paid').value);
+  const el = $('ev-change');
+  if (!paid || !total) [el.textContent, el.className] = ['', 'ev-change'];
+  else if (paid >= total) [el.textContent, el.className] = [`おつり ${yen(paid - total)}`, 'ev-change'];
+  else [el.textContent, el.className] = [`${yen(total - paid)} 足りません`, 'ev-change short'];
+  $('ev-checkout').disabled = !cart.length;
+}
+
+function renderEventDay() {
+  const date = evDate();
+  const txs = ev.days[date] || [];
+  const total = txs.reduce((s, t) => s + t.total, 0);
+  const sync = $('ev-sync');
+  const day = dayData(date);
+  if (!txs.length) [sync.textContent, sync.className] = ['まだ会計はありません', 'state'];
+  else if (day && day.pending) [sync.textContent, sync.className] = ['未送信です（電波が戻ったら自動で送ります）', 'state warn'];
+  else [sync.textContent, sync.className] = ['スプシに記録済み', 'state ok'];
+
+  $('ev-kpis').innerHTML =
+    kpi('イベント売上', yen(total), 'main') + kpi('客数（会計数）', txs.length + '人') + kpi('客単価', txs.length ? yen(total / txs.length) : '-');
+
+  const byItem = itemTotals(txs);
+  $('ev-item-sum').innerHTML = byItem.length
+    ? byItem.map((i) => `<div class="ev-sum-row"><span>${escapeHtml(i.name)}</span><span class="num">${i.qty}個</span><span class="num">${yen(i.amount)}</span></div>`).join('')
+    : '<div class="empty">売れたメニューはまだありません</div>';
+
+  $('ev-history').innerHTML = txs.length
+    ? txs
+        .map((t, i) => ({ t, i }))
+        .reverse()
+        .map(
+          ({ t, i }) => `<div class="ev-hist"><span class="sub">${t.time}</span>
+          <span>${t.items.map((x) => `${escapeHtml(x.name)}×${x.qty}`).join('、')}</span>
+          <span class="num"><b>${yen(t.total)}</b></span>
+          <button type="button" data-undo="${i}">取消</button></div>`
+        )
+        .join('')
+    : '<div class="empty">まだ会計はありません</div>';
+}
+
+function itemTotals(txs) {
+  const map = new Map();
+  txs.forEach((t) =>
+    t.items.forEach((x) => {
+      const k = x.name + '@' + x.price;
+      const cur = map.get(k) || { name: x.name, qty: 0, amount: 0 };
+      cur.qty += x.qty;
+      cur.amount += x.price * x.qty;
+      map.set(k, cur);
+    })
+  );
+  return [...map.values()];
+}
+
+// その日のイベント売上をまとめてスプシに送る（同じ日の記録は上書き）
+async function syncEventDay(date) {
+  const txs = ev.days[date] || [];
+  const entry = { date, guests: txs.length, cashless: 0 };
+  PAYMENTS.forEach((p) => (entry[p.key] = 0));
+  entry.cash = txs.reduce((s, t) => s + t.total, 0);
+  entry.memo = txs.length ? 'イベント：' + itemTotals(txs).map((i) => `${i.name}×${i.qty}`).join('、') : '';
+  enqueue(entry);
+  renderEventDay();
+  await flushQueue();
+  renderEventDay();
+  if (currentDate === date && !dirty) loadDay(false);
+}
+
+$('ev-items').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-item]');
+  if (!b) return;
+  qtyItem = ev.menu[Number(b.dataset.item)];
+  $('ev-qty-title').textContent = `${qtyItem.name}（${yen(qtyItem.price)}）をいくつ？`;
+  $('ev-qty').hidden = false;
+});
+$('ev-qty-grid').innerHTML = QTY_CHOICES.map((n) => `<button type="button" data-qty="${n}">${n}</button>`).join('');
+$('ev-qty-grid').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-qty]');
+  if (!b || !qtyItem) return;
+  const line = cart.find((c) => c.name === qtyItem.name && c.price === qtyItem.price);
+  if (line) line.qty += Number(b.dataset.qty);
+  else cart.push({ name: qtyItem.name, price: qtyItem.price, qty: Number(b.dataset.qty) });
+  $('ev-qty').hidden = true;
+  qtyItem = null;
+  renderEvent();
+});
+$('ev-qty-cancel').addEventListener('click', () => ($('ev-qty').hidden = true));
+$('ev-qty').addEventListener('click', (e) => {
+  if (e.target.id === 'ev-qty') $('ev-qty').hidden = true;
+});
+
+$('ev-cart-lines').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cart]');
+  if (!b) return;
+  const line = cart[Number(b.dataset.cart)];
+  line.qty += Number(b.dataset.step);
+  if (line.qty <= 0) cart.splice(Number(b.dataset.cart), 1);
+  renderEvent();
+});
+$('ev-paid').addEventListener('input', (e) => {
+  e.target.value = e.target.value === '' ? '' : toInt(e.target.value).toLocaleString('ja-JP');
+  renderCart();
+});
+document.querySelector('.ev-quick').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-paid]');
+  if (!b) return;
+  const v = b.dataset.paid === 'exact' ? sumItems(cart) : Number(b.dataset.paid);
+  $('ev-paid').value = v ? v.toLocaleString('ja-JP') : '';
+  renderCart();
+});
+$('ev-clear').addEventListener('click', () => {
+  cart = [];
+  $('ev-paid').value = '';
+  renderEvent();
+});
+
+$('ev-checkout').addEventListener('click', () => {
+  if (!cart.length) return;
+  if (!settings.url) {
+    toast('先に「設定」でスプシと接続してください');
+    return showView('settings');
+  }
+  const date = evDate();
+  const total = sumItems(cart);
+  const paid = toInt($('ev-paid').value);
+  if (paid && paid < total) return toast(`お預かりが ${yen(total - paid)} 足りません`);
+  // その日に店舗の売上がすでに記録されていたら、上書きしてよいか確認する
+  const day = dayData(date);
+  if (!(ev.days[date] || []).length && day && (day.recorded || day.pending) && salesOf(day) > 0) {
+    const ok = confirm(`この日はすでに ${yen(salesOf(day))} の売上が記録されています。\nイベントの売上で上書きしますか？`);
+    if (!ok) return;
+  }
+  const now = new Date();
+  (ev.days[date] ||= []).push({
+    time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`,
+    items: cart.map((c) => ({ ...c })),
+    total,
+  });
+  saveEv();
+  const count = ev.days[date].length;
+  cart = [];
+  $('ev-paid').value = '';
+  renderEvent();
+  toast(`会計しました ${yen(total)}${paid ? `（おつり ${yen(paid - total)}）` : ''}・今日${count}人目`);
+  syncEventDay(date);
+});
+
+$('ev-history').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-undo]');
+  if (!b) return;
+  const date = evDate();
+  const t = ev.days[date][Number(b.dataset.undo)];
+  if (!confirm(`${t.time} の会計（${yen(t.total)}）を取り消しますか？`)) return;
+  ev.days[date].splice(Number(b.dataset.undo), 1);
+  saveEv();
+  renderEvent();
+  syncEventDay(date);
+});
+
+// メニュー設定
+function renderMenuEdit() {
+  $('ev-menu-edit').innerHTML = ev.menu
+    .map(
+      (m, i) => `<div class="ev-edit-row">
+        <input type="text" data-edit="${i}" data-field="name" value="${escapeHtml(m.name)}" placeholder="名前（例：唐揚げ）">
+        <span class="yen"><input type="text" inputmode="numeric" data-edit="${i}" data-field="price" value="${m.price ? m.price.toLocaleString('ja-JP') : ''}" placeholder="値段"></span>
+        <button type="button" data-del="${i}" aria-label="削除">✕</button></div>`
+    )
+    .join('');
+}
+$('ev-setup-toggle').addEventListener('click', () => {
+  $('ev-setup').hidden = !$('ev-setup').hidden;
+  renderEvent();
+});
+$('ev-menu-edit').addEventListener('input', (e) => {
+  const i = e.target.dataset.edit;
+  if (i === undefined) return;
+  if (e.target.dataset.field === 'price') {
+    ev.menu[i].price = toInt(e.target.value);
+    e.target.value = e.target.value === '' ? '' : ev.menu[i].price.toLocaleString('ja-JP');
+  } else {
+    ev.menu[i].name = e.target.value;
+  }
+  saveEv();
+});
+$('ev-menu-edit').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-del]');
+  if (!b) return;
+  const m = ev.menu[Number(b.dataset.del)];
+  if (m.name && !confirm(`「${m.name}」を削除しますか？`)) return;
+  ev.menu.splice(Number(b.dataset.del), 1);
+  saveEv();
+  renderMenuEdit();
+});
+$('ev-add-item').addEventListener('click', () => {
+  ev.menu.push({ name: '', price: 0 });
+  saveEv();
+  renderMenuEdit();
+  const inputs = document.querySelectorAll('#ev-menu-edit [data-field="name"]');
+  inputs[inputs.length - 1].focus();
+});
+$('ev-setup-done').addEventListener('click', () => {
+  ev.menu = ev.menu.filter((m) => m.name.trim() || m.price);
+  saveEv();
+  if (!sellable().length) return toast('名前と値段の入ったメニューを1つ以上入れてください');
+  $('ev-setup').hidden = true;
+  renderEvent();
 });
 
 // ---------- 設定 ----------
