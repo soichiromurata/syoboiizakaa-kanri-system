@@ -770,6 +770,34 @@ $('q-retry').addEventListener('click', async () => {
   loadDay(false);
 });
 
+// ---------- 連打で画面が拡大されないようにする ----------
+// iPhoneのSafariは素早い2回タップを「拡大」と受け取ってしまう（CSSの touch-action だけでは止まらない）。
+// ボタンは指を離した時点でこちらでクリックとして処理し、拡大の動きを取り消す。
+// 指を動かした（スクロールした）ときはタップとして扱わない。
+let touchStart = null;
+document.addEventListener(
+  'touchstart',
+  (e) => {
+    const t = e.touches[0];
+    touchStart = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, button: e.target.closest('button') } : null;
+  },
+  { passive: true }
+);
+document.addEventListener(
+  'touchend',
+  (e) => {
+    const start = touchStart;
+    touchStart = null;
+    const button = e.target.closest('button');
+    if (!start || !button || button !== start.button || button.disabled) return;
+    const t = e.changedTouches[0];
+    if (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10) return;
+    e.preventDefault(); // 拡大と、あとから来る通常のクリックを止める
+    button.click();
+  },
+  { passive: false }
+);
+
 // ---------- 起動 ----------
 window.addEventListener('online', () => flushQueue().then(() => loadDay(false)));
 window.addEventListener('offline', updateBadge);
