@@ -1,6 +1,6 @@
 // 画面のファイルを端末にキャッシュして、電波がなくても開けるようにする。
-// ファイルを更新したら VERSION を上げること。
-const VERSION = 'v8';
+// ファイルを更新したら VERSION を上げること（app.js の APP_VERSION も同じ値に）。
+const VERSION = 'v9';
 const CACHE = 'murameshi-' + VERSION;
 const FILES = [
   './',
@@ -16,7 +16,9 @@ const FILES = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // ブラウザに残っている古いファイルではなく、必ずサーバーから取り直す
+  const fresh = FILES.map((f) => new Request(f, { cache: 'reload' }));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(fresh)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -29,12 +31,14 @@ self.addEventListener('activate', (e) => {
 });
 
 // 自分のファイルだけ扱う（スプシとの通信はそのまま通す）。
-// 電波があれば最新を取りに行き、なければキャッシュを使う
+// 電波があれば最新を取りに行き、なければキャッシュを使う。
+// GitHub Pages はファイルを10分間使い回すよう指示してくるので、no-cache で毎回サーバーに確認する
+// （変わっていなければ中身は送られてこないので、通信量はほとんど増えない）
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request.url, { cache: 'no-cache' })
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));
