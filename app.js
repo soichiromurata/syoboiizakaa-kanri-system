@@ -508,7 +508,6 @@ $('reg-apply').addEventListener('click', () => {
 
 // ---------- イベント（祭りなどでの販売） ----------
 // 会計のたびに、その日の合計をスプシに記録する（全額現金、1回の会計＝客数1人）
-const QTY_CHOICES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 let ev = store.get('event', {
   menu: [
     { name: '唐揚げ', price: 700 },
@@ -518,7 +517,6 @@ let ev = store.get('event', {
   days: {}, // { 'YYYY-MM-DD': [{ time, items: [{ name, price, qty }], total }] }
 });
 let cart = [];
-let qtyItem = null;
 const saveEv = () => store.set('event', ev);
 const evDate = () => businessToday();
 const sumItems = (items) => items.reduce((s, i) => s + i.price * i.qty, 0);
@@ -624,27 +622,16 @@ async function syncEventDay(date) {
   if (currentDate === date && !dirty) loadDay(false);
 }
 
+// メニューをタップするたびにカゴに1個ずつ入れる（多すぎたらカゴの「−」で減らす）
 $('ev-items').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item]');
   if (!b) return;
-  qtyItem = ev.menu[Number(b.dataset.item)];
-  $('ev-qty-title').textContent = `${qtyItem.name}（${yen(qtyItem.price)}）をいくつ？`;
-  $('ev-qty').hidden = false;
-});
-$('ev-qty-grid').innerHTML = QTY_CHOICES.map((n) => `<button type="button" data-qty="${n}">${n}</button>`).join('');
-$('ev-qty-grid').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-qty]');
-  if (!b || !qtyItem) return;
-  const line = cart.find((c) => c.name === qtyItem.name && c.price === qtyItem.price);
-  if (line) line.qty += Number(b.dataset.qty);
-  else cart.push({ name: qtyItem.name, price: qtyItem.price, qty: Number(b.dataset.qty) });
-  $('ev-qty').hidden = true;
-  qtyItem = null;
+  const item = ev.menu[Number(b.dataset.item)];
+  const line = cart.find((c) => c.name === item.name && c.price === item.price);
+  if (line) line.qty += 1;
+  else cart.push({ name: item.name, price: item.price, qty: 1 });
+  if (navigator.vibrate) navigator.vibrate(15);
   renderEvent();
-});
-$('ev-qty-cancel').addEventListener('click', () => ($('ev-qty').hidden = true));
-$('ev-qty').addEventListener('click', (e) => {
-  if (e.target.id === 'ev-qty') $('ev-qty').hidden = true;
 });
 
 $('ev-cart-lines').addEventListener('click', (e) => {
