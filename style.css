@@ -191,20 +191,6 @@ h2 { font-size: .9rem; color: var(--muted); margin: 18px 0 6px; font-weight: nor
 .ev-edit-row .yen { display: block; }
 .ev-edit-row .yen input { text-align: right; padding-left: 24px; }
 
-/* 数量を選ぶ画面 */
-.sheet { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.4); display: flex; align-items: flex-end; justify-content: center; }
-.sheet[hidden] { display: none; }
-.sheet-body {
-  width: 100%; max-width: 560px; background: var(--card); border-radius: 16px 16px 0 0;
-  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
-}
-.sheet-title { margin: 0 0 12px; text-align: center; font-size: 1.1rem; font-weight: bold; }
-.qty-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
-.qty-grid button {
-  height: 56px; border-radius: 12px; border: 1px solid var(--line); background: var(--accent-soft);
-  color: var(--accent); font-size: 1.4rem; font-weight: bold; cursor: pointer;
-}
-
 .toast {
   position: fixed; left: 50%; bottom: calc(80px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(20px);
   max-width: calc(100% - 32px); padding: 10px 16px; border-radius: 10px;
