@@ -580,7 +580,7 @@ function renderEventDay() {
 
   const byItem = itemTotals(txs);
   $('ev-item-sum').innerHTML = byItem.length
-    ? byItem.map((i) => `<div class="ev-sum-row"><span>${escapeHtml(i.name)}</span><span class="num">${i.qty}個</span><span class="num">${yen(i.amount)}</span></div>`).join('')
+    ? byItem.map((i) => `<div class="ev-sum-row"><span>${escapeHtml(i.label)}</span><span class="num">${i.qty}個</span><span class="num">${yen(i.amount)}</span></div>`).join('')
     : '<div class="empty">売れたメニューはまだありません</div>';
 
   $('ev-history').innerHTML = txs.length
@@ -602,13 +602,17 @@ function itemTotals(txs) {
   txs.forEach((t) =>
     t.items.forEach((x) => {
       const k = x.name + '@' + x.price;
-      const cur = map.get(k) || { name: x.name, qty: 0, amount: 0 };
+      const cur = map.get(k) || { name: x.name, price: x.price, qty: 0, amount: 0 };
       cur.qty += x.qty;
       cur.amount += x.price * x.qty;
       map.set(k, cur);
     })
   );
-  return [...map.values()];
+  // 途中で値段を変えた（たたき売りなど）メニューは、値段ごとに分けて「唐揚げ(500円)」と表示する
+  const rows = [...map.values()];
+  const priceCount = rows.reduce((c, r) => ((c[r.name] = (c[r.name] || 0) + 1), c), {});
+  rows.forEach((r) => (r.label = priceCount[r.name] > 1 ? `${r.name}(${r.price.toLocaleString('ja-JP')}円)` : r.name));
+  return rows;
 }
 
 // その日のイベント売上をまとめてスプシに送る（同じ日の記録は上書き）
@@ -617,7 +621,7 @@ async function syncEventDay(date) {
   const entry = { date, guests: txs.length, cashless: 0 };
   PAYMENTS.forEach((p) => (entry[p.key] = 0));
   entry.cash = txs.reduce((s, t) => s + t.total, 0);
-  entry.memo = txs.length ? 'イベント：' + itemTotals(txs).map((i) => `${i.name}×${i.qty}`).join('、') : '';
+  entry.memo = txs.length ? 'イベント：' + itemTotals(txs).map((i) => `${i.label}×${i.qty}`).join('、') : '';
   enqueue(entry);
   renderEventDay();
   await flushQueue();
