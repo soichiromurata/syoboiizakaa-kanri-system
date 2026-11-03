@@ -15,6 +15,8 @@ const LEGACY_PAYMENTS = [
   { key: 'cash', label: '現金' },
   { key: 'cashless', label: '現金以外' },
 ];
+// sw.js の VERSION と同じ値にする。設定画面に表示して、新しい版になっているか確かめられるように
+const APP_VERSION = 'v9';
 const DENOMS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 // この時刻より前は前日の営業日として扱う（深夜営業のため）
@@ -797,6 +799,8 @@ document.addEventListener(
   },
   { passive: false }
 );
+// 念のため、ダブルタップ（dblclick）による拡大も止める
+document.addEventListener('dblclick', (e) => e.preventDefault(), { passive: false });
 
 // ---------- 起動 ----------
 window.addEventListener('online', () => flushQueue().then(() => loadDay(false)));
@@ -804,7 +808,18 @@ window.addEventListener('offline', updateBadge);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') flushQueue();
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // 新しい版が届いたら1回だけ読み込み直して、すぐに新しい画面にする（初めて開いたときは除く）
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
+$('app-version').textContent = `アプリのバージョン：${APP_VERSION}`;
 
 fillSettings();
 updateBadge();
