@@ -24,7 +24,10 @@
     --danger: #f07070;
   }
 }
-* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* touch-action: manipulation … 素早く2回タップしても拡大しない（2本指での拡大はできる） */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+/* 連打や長押しでボタンの文字が選択されないように */
+button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 [hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
 body {
