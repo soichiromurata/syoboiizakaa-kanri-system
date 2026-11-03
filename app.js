@@ -557,11 +557,6 @@ function renderCart() {
     : '<div class="empty">メニューをタップして選んでください</div>';
   const total = sumItems(cart);
   $('ev-cart-total').textContent = yen(total);
-  const paid = toInt($('ev-paid').value);
-  const el = $('ev-change');
-  if (!paid || !total) [el.textContent, el.className] = ['', 'ev-change'];
-  else if (paid >= total) [el.textContent, el.className] = [`おつり ${yen(paid - total)}`, 'ev-change'];
-  else [el.textContent, el.className] = [`${yen(total - paid)} 足りません`, 'ev-change short'];
   $('ev-checkout').disabled = !cart.length;
 }
 
@@ -660,20 +655,8 @@ $('ev-cart-lines').addEventListener('click', (e) => {
   if (line.qty <= 0) cart.splice(Number(b.dataset.cart), 1);
   renderEvent();
 });
-$('ev-paid').addEventListener('input', (e) => {
-  e.target.value = e.target.value === '' ? '' : toInt(e.target.value).toLocaleString('ja-JP');
-  renderCart();
-});
-document.querySelector('.ev-quick').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-paid]');
-  if (!b) return;
-  const v = b.dataset.paid === 'exact' ? sumItems(cart) : Number(b.dataset.paid);
-  $('ev-paid').value = v ? v.toLocaleString('ja-JP') : '';
-  renderCart();
-});
 $('ev-clear').addEventListener('click', () => {
   cart = [];
-  $('ev-paid').value = '';
   renderEvent();
 });
 
@@ -685,8 +668,6 @@ $('ev-checkout').addEventListener('click', () => {
   }
   const date = evDate();
   const total = sumItems(cart);
-  const paid = toInt($('ev-paid').value);
-  if (paid && paid < total) return toast(`お預かりが ${yen(total - paid)} 足りません`);
   // その日に店舗の売上がすでに記録されていたら、上書きしてよいか確認する
   const day = dayData(date);
   if (!(ev.days[date] || []).length && day && (day.recorded || day.pending) && salesOf(day) > 0) {
@@ -702,9 +683,8 @@ $('ev-checkout').addEventListener('click', () => {
   saveEv();
   const count = ev.days[date].length;
   cart = [];
-  $('ev-paid').value = '';
   renderEvent();
-  toast(`会計しました ${yen(total)}${paid ? `（おつり ${yen(paid - total)}）` : ''}・今日${count}人目`);
+  toast(`会計しました ${yen(total)}・今日${count}人目`);
   syncEventDay(date);
 });
 

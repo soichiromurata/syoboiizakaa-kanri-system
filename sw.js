@@ -1,6 +1,6 @@
 // 画面のファイルを端末にキャッシュして、電波がなくても開けるようにする。
 // ファイルを更新したら VERSION を上げること。
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE = 'murameshi-' + VERSION;
 const FILES = [
   './',
