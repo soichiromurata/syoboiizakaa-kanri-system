@@ -16,7 +16,7 @@ const LEGACY_PAYMENTS = [
   { key: 'cashless', label: '現金以外' },
 ];
 // sw.js の VERSION と同じ値にする。設定画面に表示して、新しい版になっているか確かめられるように
-const APP_VERSION = 'v9';
+const APP_VERSION = 'v10';
 const DENOMS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 // この時刻より前は前日の営業日として扱う（深夜営業のため）
@@ -86,11 +86,11 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
 }
 
-// ---------- スプシ連携（Apps Script） ----------
+// ---------- スプレッドシート連携（Apps Script） ----------
 class ApiError extends Error {}
 
 async function api(method, params) {
-  if (!settings.url || !settings.key) throw new ApiError('「設定」でスプシ連携URLと合言葉を入れてください');
+  if (!settings.url || !settings.key) throw new ApiError('「設定」でスプレッドシート連携URLと合言葉を入れてください');
   let res;
   try {
     if (method === 'GET') {
@@ -107,9 +107,9 @@ async function api(method, params) {
   try {
     data = await res.json();
   } catch {
-    throw new ApiError('スプシから正しい返事がありません。URLとデプロイ設定（アクセス：全員）を確認してください');
+    throw new ApiError('スプレッドシートから正しい返事がありません。URLとデプロイ設定（アクセス：全員）を確認してください');
   }
-  if (!data.ok) throw new ApiError(data.error || 'スプシ側でエラーが起きました');
+  if (!data.ok) throw new ApiError(data.error || 'スプレッドシート側でエラーが起きました');
   return data;
 }
 
@@ -120,7 +120,7 @@ async function fetchMonth(ym) {
   return months[ym];
 }
 
-// その日のデータ（未送信 > スプシのキャッシュ の順）
+// その日のデータ（未送信 > スプレッドシートのキャッシュ の順）
 function dayData(date) {
   const q = queue.find((e) => e.date === date);
   if (q) return { ...q, pending: true };
@@ -210,7 +210,7 @@ document.querySelectorAll('.tab').forEach((t) =>
 
 // ---------- 売上入力 ----------
 let currentDate = businessToday();
-let dirty = false; // 入力途中ならスプシの値で上書きしない
+let dirty = false; // 入力途中ならスプレッドシートの値で上書きしない
 
 function paymentsFor(date) {
   return isLegacyMonth(ymOf(date)) ? LEGACY_PAYMENTS : PAYMENTS;
@@ -259,9 +259,9 @@ function renderEntryState() {
   const ym = ymOf(currentDate);
   let text = '', cls = '';
   if (day && day.pending) [text, cls] = ['未送信です（電波が戻ったら自動で送ります）', 'warn'];
-  else if (day && day.recorded) [text, cls] = ['スプシに記録済み（直して記録し直せます）', 'ok'];
+  else if (day && day.recorded) [text, cls] = ['スプレッドシートに記録済み（直して記録し直せます）', 'ok'];
   else if (months[ym]) text = 'まだ記録されていません';
-  else text = settings.url ? 'スプシを確認中…' : '「設定」でスプシと接続してください';
+  else text = settings.url ? 'スプレッドシートを確認中…' : '「設定」でスプレッドシートと接続してください';
   if (isLegacyMonth(ym)) text += ' ／ この月は旧形式のシートです';
   if (dirty) [text, cls] = ['入力中（まだ記録していません）', 'warn'];
   el.textContent = text;
@@ -326,7 +326,7 @@ $('entry-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const entry = readEntry();
   if (!settings.url) {
-    toast('先に「設定」でスプシと接続してください');
+    toast('先に「設定」でスプレッドシートと接続してください');
     return showView('settings');
   }
   const btn = $('save-btn');
@@ -335,7 +335,7 @@ $('entry-form').addEventListener('submit', async (e) => {
   enqueue(entry);
   const err = await flushQueue();
   btn.disabled = false;
-  btn.textContent = 'スプシに記録';
+  btn.textContent = 'スプレッドシートに記録';
   if (!err) {
     dirty = false;
     toast(`${entry.date.slice(5).replace('-', '/')} を記録しました（${yen(entry.cash + entry.cashless)}・${entry.guests}人）`);
@@ -358,7 +358,7 @@ async function renderMonth(refresh) {
   if (!refresh || !settings.url) return;
   const m = months[ym];
   if (m && Date.now() - m.fetchedAt < 60 * 1000 && refresh !== 'force') return;
-  $('m-state').textContent = 'スプシから読み込み中…';
+  $('m-state').textContent = 'スプレッドシートから読み込み中…';
   $('m-state').className = 'state';
   try {
     await fetchMonth(ym);
@@ -373,7 +373,7 @@ function drawMonth(ym) {
   const m = months[ym];
   const state = $('m-state');
   if (!m) {
-    state.textContent = settings.url ? 'この月のデータはまだ読み込んでいません' : '「設定」でスプシと接続してください';
+    state.textContent = settings.url ? 'この月のデータはまだ読み込んでいません' : '「設定」でスプレッドシートと接続してください';
     state.className = 'state';
     $('m-kpis').innerHTML = $('m-pays').innerHTML = '';
     $('m-days').innerHTML = '<div class="empty">データがありません</div>';
@@ -505,11 +505,11 @@ $('reg-apply').addEventListener('click', () => {
   dirty = true;
   renderEntryState();
   renderTotals();
-  toast(`現金売上に ${yen(diff)} を入れました。確認して「スプシに記録」を押してください`);
+  toast(`現金売上に ${yen(diff)} を入れました。確認して「スプレッドシートに記録」を押してください`);
 });
 
 // ---------- イベント（祭りなどでの販売） ----------
-// 会計のたびに、その日の合計をスプシに記録する（全額現金、1回の会計＝客数1人）
+// 会計のたびに、その日の合計をスプレッドシートに記録する（全額現金、1回の会計＝客数1人）
 let ev = store.get('event', {
   menu: [
     { name: '唐揚げ', price: 700 },
@@ -568,7 +568,7 @@ function renderEventDay() {
   const day = dayData(date);
   if (!txs.length) [sync.textContent, sync.className] = ['まだ会計はありません', 'state'];
   else if (day && day.pending) [sync.textContent, sync.className] = ['未送信です（電波が戻ったら自動で送ります）', 'state warn'];
-  else [sync.textContent, sync.className] = ['スプシに記録済み', 'state ok'];
+  else [sync.textContent, sync.className] = ['スプレッドシートに記録済み', 'state ok'];
 
   $('ev-kpis').innerHTML =
     kpi('イベント売上', yen(total), 'main') + kpi('客数（会計数）', txs.length + '人') + kpi('客単価', txs.length ? yen(total / txs.length) : '-');
@@ -610,7 +610,7 @@ function itemTotals(txs) {
   return rows;
 }
 
-// その日のイベント売上をまとめてスプシに送る（同じ日の記録は上書き）
+// その日のイベント売上をまとめてスプレッドシートに送る（同じ日の記録は上書き）
 async function syncEventDay(date) {
   const txs = ev.days[date] || [];
   const entry = { date, guests: txs.length, cashless: 0 };
@@ -652,7 +652,7 @@ $('ev-clear').addEventListener('click', () => {
 $('ev-checkout').addEventListener('click', () => {
   if (!cart.length) return;
   if (!settings.url) {
-    toast('先に「設定」でスプシと接続してください');
+    toast('先に「設定」でスプレッドシートと接続してください');
     return showView('settings');
   }
   const date = evDate();
