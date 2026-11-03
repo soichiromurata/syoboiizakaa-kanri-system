@@ -85,6 +85,50 @@
       <p class="hint">釣銭準備金は「設定」で変えられます。数えた枚数はこの端末に残ります。</p>
     </section>
 
+    <!-- イベント（祭りなどでの販売） -->
+    <section id="view-event" class="view">
+      <div class="ev-head">
+        <strong id="ev-title"></strong>
+        <button type="button" id="ev-setup-toggle" class="secondary small">メニュー設定</button>
+      </div>
+
+      <div id="ev-setup" class="card form" hidden>
+        <p class="hint">売るメニューの名前と値段を入れてください。</p>
+        <div id="ev-menu-edit"></div>
+        <button type="button" id="ev-add-item" class="secondary wide">＋ メニューを追加</button>
+        <button type="button" id="ev-setup-done" class="primary wide">完了</button>
+      </div>
+
+      <div id="ev-items" class="ev-grid"></div>
+
+      <div class="card ev-cart">
+        <div id="ev-cart-lines"></div>
+        <div class="ev-total"><span>合計</span><strong id="ev-cart-total">¥0</strong></div>
+        <div class="ev-pay">
+          <label class="pay-row"><span class="row-label">お預かり</span>
+            <span class="yen"><input type="text" inputmode="numeric" id="ev-paid" placeholder="0"></span></label>
+          <div class="ev-quick">
+            <button type="button" data-paid="exact">ちょうど</button>
+            <button type="button" data-paid="1000">1,000</button>
+            <button type="button" data-paid="5000">5,000</button>
+            <button type="button" data-paid="10000">10,000</button>
+          </div>
+          <p id="ev-change" class="ev-change"></p>
+        </div>
+        <div class="btn-row ev-actions">
+          <button type="button" id="ev-clear" class="secondary">クリア</button>
+          <button type="button" id="ev-checkout" class="primary">会計する</button>
+        </div>
+      </div>
+
+      <h2>今日のイベント売上</h2>
+      <p id="ev-sync" class="state"></p>
+      <div id="ev-kpis" class="kpis"></div>
+      <div id="ev-item-sum" class="card"></div>
+      <h2>会計の履歴</h2>
+      <div id="ev-history" class="card list"></div>
+    </section>
+
     <!-- 設定 -->
     <section id="view-settings" class="view">
       <form id="settings-form" class="card form">
@@ -111,8 +155,18 @@
     <button class="tab active" data-view="entry"><span>✎</span>入力</button>
     <button class="tab" data-view="month"><span>▤</span>月の記録</button>
     <button class="tab" data-view="register"><span>¥</span>レジ金</button>
+    <button class="tab" data-view="event"><span>祭</span>イベント</button>
     <button class="tab" data-view="settings"><span>⚙</span>設定</button>
   </nav>
+
+  <!-- イベント：数量を選ぶ画面 -->
+  <div id="ev-qty" class="sheet" hidden>
+    <div class="sheet-body" role="dialog" aria-labelledby="ev-qty-title">
+      <p id="ev-qty-title" class="sheet-title"></p>
+      <div id="ev-qty-grid" class="qty-grid"></div>
+      <button type="button" id="ev-qty-cancel" class="secondary wide">やめる</button>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="status"></div>
 
