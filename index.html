@@ -39,7 +39,7 @@
           <span class="row-label">客数</span>
           <div class="stepper">
             <button type="button" class="step" data-guest="-1" aria-label="1人減らす">−</button>
-            <input type="number" id="e-guests" min="0" step="1" inputmode="numeric" placeholder="0">
+            <input type="text" id="e-guests" inputmode="numeric" placeholder="0">
             <button type="button" class="step" data-guest="1" aria-label="1人増やす">＋</button>
           </div>
         </div>
@@ -148,6 +148,15 @@
     <button class="tab" data-view="event"><span>祭</span>イベント</button>
     <button class="tab" data-view="settings"><span>⚙</span>設定</button>
   </nav>
+
+  <!-- 計算式を打つときのボタン（金額・人数・枚数の欄をタップすると、その上に出る） -->
+  <div id="calc-bar" class="calc-bar" hidden>
+    <button type="button" data-op="+" aria-label="たす">＋</button>
+    <button type="button" data-op="-" aria-label="ひく">−</button>
+    <button type="button" data-op="*" aria-label="かける">×</button>
+    <button type="button" data-op="/" aria-label="わる">÷</button>
+    <button type="button" data-op="=" class="eq" aria-label="計算する">＝</button>
+  </div>
 
   <div id="toast" class="toast" role="status"></div>
 
