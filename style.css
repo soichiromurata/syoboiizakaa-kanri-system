@@ -194,6 +194,14 @@ h2 { font-size: .9rem; color: var(--muted); margin: 18px 0 6px; font-weight: nor
 .ev-edit-row .yen { display: block; }
 .ev-edit-row .yen input { text-align: right; padding-left: 24px; }
 
+/* 計算式のボタン */
+.calc-bar { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 6px 12px; background: var(--accent-soft); border-radius: 10px; margin: 4px 0; }
+.calc-bar button {
+  height: 40px; border-radius: 8px; border: 1px solid var(--line); background: var(--card);
+  color: var(--accent); font-size: 1.3rem; font-weight: bold; cursor: pointer;
+}
+.calc-bar .eq { background: var(--accent); color: #fff; border-color: var(--accent); }
+
 .toast {
   position: fixed; left: 50%; bottom: calc(80px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(20px);
   max-width: calc(100% - 32px); padding: 10px 16px; border-radius: 10px;

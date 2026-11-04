@@ -16,7 +16,7 @@ const LEGACY_PAYMENTS = [
   { key: 'cashless', label: '現金以外' },
 ];
 // sw.js の VERSION と同じ値にする。設定画面に表示して、新しい版になっているか確かめられるように
-const APP_VERSION = 'v10';
+const APP_VERSION = 'v11';
 const DENOMS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 // この時刻より前は前日の営業日として扱う（深夜営業のため）
@@ -76,6 +76,130 @@ function businessToday() {
 }
 const ymOf = (date) => date.slice(0, 7).replace('-', '');
 const salesOf = (day) => (day.cash || 0) + (day.cashless || 0);
+
+// ---------- 計算式（Excelのように「=2000+3000」で計算） ----------
+// 金額・人数・枚数の欄で使える。「=」はあってもなくてもよい。＋−×÷とかっこが使える
+const CALC_INPUTS = '[data-pay], #e-guests, .reg-row input';
+const hasFormula = (v) => /[=＝+＋\-－−ー*＊×xX/／÷]/.test(String(v));
+
+// 式を計算して数を返す。式として正しくなければ null
+function calc(text) {
+  const src = String(text)
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[＋]/g, '+')
+    .replace(/[－−ー]/g, '-')
+    .replace(/[＊×xX]/g, '*')
+    .replace(/[／÷]/g, '/')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/[\s,，¥￥円]/g, '')
+    .replace(/^[=＝]/, '');
+  let i = 0;
+  const peek = () => src[i];
+  function expr() {
+    let v = term();
+    while (peek() === '+' || peek() === '-') v = src[i++] === '+' ? v + term() : v - term();
+    return v;
+  }
+  function term() {
+    let v = factor();
+    while (peek() === '*' || peek() === '/') {
+      if (src[i++] === '*') v *= factor();
+      else {
+        const d = factor();
+        if (d === 0) throw new Error('0で割れません');
+        v /= d;
+      }
+    }
+    return v;
+  }
+  function factor() {
+    if (peek() === '-') return i++, -factor();
+    if (peek() === '(') {
+      i++;
+      const v = expr();
+      if (src[i++] !== ')') throw new Error('かっこ');
+      return v;
+    }
+    const m = /^\d+(\.\d+)?/.exec(src.slice(i));
+    if (!m) throw new Error('数がありません');
+    i += m[0].length;
+    return Number(m[0]);
+  }
+  try {
+    if (!src) return null;
+    const v = expr();
+    return i === src.length ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// 欄の値を数にする。打っている途中の式（「2000+」など）は、計算できるところまでで計算する
+function amountOf(v) {
+  if (!hasFormula(v)) return toInt(v);
+  let text = String(v);
+  while (text) {
+    const r = calc(text);
+    if (r !== null) return Math.max(0, Math.round(r));
+    text = text.slice(0, -1);
+  }
+  return 0;
+}
+
+// 式を計算して、欄を答えに置き換える
+function commitFormula(input) {
+  if (!input || !hasFormula(input.value)) return;
+  const r = calc(input.value);
+  if (r === null) return toast('計算式が正しくありません。打ち直してください');
+  const v = Math.max(0, Math.round(r));
+  const shown = input.value.replace(/^[=＝]/, '');
+  input.value = v ? (input.dataset.pay !== undefined ? v.toLocaleString('ja-JP') : String(v)) : '';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  toast(`${shown} = ${v.toLocaleString('ja-JP')}`);
+}
+
+let calcTarget = null;
+document.addEventListener('focusin', (e) => {
+  if (!e.target.matches(CALC_INPUTS)) return;
+  calcTarget = e.target;
+  const bar = $('calc-bar');
+  // 欄の上に出す（下だとキーボードに隠れやすいため）
+  e.target.closest('.pay-row, .reg-row, .guests').before(bar);
+  bar.hidden = false;
+});
+document.addEventListener('focusout', (e) => {
+  if (!e.target.matches(CALC_INPUTS)) return;
+  commitFormula(e.target);
+  setTimeout(() => {
+    if (!document.activeElement || !document.activeElement.matches(CALC_INPUTS)) $('calc-bar').hidden = true;
+  }, 0);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || !e.target.matches(CALC_INPUTS) || !hasFormula(e.target.value)) return;
+  e.preventDefault(); // 式のときはEnterで記録せず、計算だけする
+  commitFormula(e.target);
+});
+// ボタンを押しても欄からカーソルが外れないように（マウスとタッチの両方）
+$('calc-bar').addEventListener('mousedown', (e) => e.preventDefault());
+$('calc-bar').addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+$('calc-bar').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-op]');
+  const input = calcTarget;
+  if (!b || !input) return;
+  if (b.dataset.op === '=') return commitFormula(input);
+  // 欄を開いた直後は全体が選ばれているので、置き換えずに後ろに足す
+  let start = input.selectionStart ?? input.value.length;
+  let end = input.selectionEnd ?? input.value.length;
+  if (start === 0 && end === input.value.length) start = end = input.value.length;
+  if (document.activeElement !== input) {
+    keepSelection = true;
+    input.focus();
+    keepSelection = false;
+  }
+  input.setRangeText(b.dataset.op, start, end, 'end');
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+});
 
 let toastTimer;
 function toast(msg) {
@@ -226,9 +350,9 @@ function renderPayInputs(date) {
 }
 
 function readEntry() {
-  const entry = { date: currentDate, guests: toInt($('e-guests').value), memo: $('e-memo').value.trim() };
+  const entry = { date: currentDate, guests: amountOf($('e-guests').value), memo: $('e-memo').value.trim() };
   PAYMENTS.forEach((p) => (entry[p.key] = 0));
-  document.querySelectorAll('[data-pay]').forEach((el) => (entry[el.dataset.pay] = toInt(el.value)));
+  document.querySelectorAll('[data-pay]').forEach((el) => (entry[el.dataset.pay] = amountOf(el.value)));
   if (entry.cashless === undefined) entry.cashless = CASHLESS.reduce((s, p) => s + entry[p.key], 0);
   return entry;
 }
@@ -300,8 +424,8 @@ document.querySelectorAll('[data-day]').forEach((b) =>
 $('e-date').addEventListener('change', () => $('e-date').value && changeDate($('e-date').value));
 
 $('entry-form').addEventListener('input', (e) => {
-  if (e.target.dataset.pay !== undefined) {
-    // 3桁区切りで見やすくする
+  if (e.target.dataset.pay !== undefined && !hasFormula(e.target.value)) {
+    // 3桁区切りで見やすくする（計算式を打っている途中はそのまま）
     const n = toInt(e.target.value);
     e.target.value = e.target.value === '' ? '' : n.toLocaleString('ja-JP');
   }
@@ -311,19 +435,24 @@ $('entry-form').addEventListener('input', (e) => {
 });
 document.querySelectorAll('[data-guest]').forEach((b) =>
   b.addEventListener('click', () => {
-    $('e-guests').value = Math.max(0, toInt($('e-guests').value) + Number(b.dataset.guest)) || '';
+    $('e-guests').value = Math.max(0, amountOf($('e-guests').value) + Number(b.dataset.guest)) || '';
     dirty = true;
     renderEntryState();
     renderTotals();
   })
 );
 // 金額欄をタップしたら全選択して、そのまま打ち直せるように
+// （すでに打ち始めていたり、計算ボタンから戻ってきたときは選ばない）
+let keepSelection = false;
 document.addEventListener('focusin', (e) => {
-  if (e.target.matches('[data-pay], #e-guests, .reg-row input')) setTimeout(() => e.target.select(), 0);
+  if (!e.target.matches(CALC_INPUTS) || keepSelection) return;
+  const before = e.target.value;
+  setTimeout(() => e.target.value === before && e.target.select(), 0);
 });
 
 $('entry-form').addEventListener('submit', async (e) => {
   e.preventDefault();
+  document.querySelectorAll(CALC_INPUTS).forEach((el) => hasFormula(el.value) && commitFormula(el));
   const entry = readEntry();
   if (!settings.url) {
     toast('先に「設定」でスプレッドシートと接続してください');
@@ -478,7 +607,7 @@ function renderRegister() {
 $('reg-list').addEventListener('input', (e) => {
   const d = e.target.dataset.denom;
   if (!d) return;
-  register[d] = toInt(e.target.value);
+  register[d] = amountOf(e.target.value);
   store.set('register', register);
   renderRegister();
 });
