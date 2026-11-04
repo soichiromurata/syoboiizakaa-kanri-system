@@ -16,7 +16,7 @@ const LEGACY_PAYMENTS = [
   { key: 'cashless', label: '現金以外' },
 ];
 // sw.js の VERSION と同じ値にする。設定画面に表示して、新しい版になっているか確かめられるように
-const APP_VERSION = 'v11';
+const APP_VERSION = 'v12';
 const DENOMS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 // この時刻より前は前日の営業日として扱う（深夜営業のため）
@@ -159,20 +159,36 @@ function commitFormula(input) {
   toast(`${shown} = ${v.toLocaleString('ja-JP')}`);
 }
 
+// 「＋ − × ÷ ＝」のボタン。欄の上に移動させて使うので、画面を描き直しても消えないよう
+// ここで一度だけ作って持っておく（id で探すと、描き直しで外れたあとは見つからない）
+const calcBar = document.createElement('div');
+calcBar.id = 'calc-bar';
+calcBar.className = 'calc-bar';
+calcBar.hidden = true;
+calcBar.innerHTML = [
+  ['+', '＋', 'たす'],
+  ['-', '−', 'ひく'],
+  ['*', '×', 'かける'],
+  ['/', '÷', 'わる'],
+  ['=', '＝', '計算する'],
+]
+  .map(([op, label, name]) => `<button type="button" data-op="${op}"${op === '=' ? ' class="eq"' : ''} aria-label="${name}">${label}</button>`)
+  .join('');
+document.body.append(calcBar);
+
 let calcTarget = null;
 document.addEventListener('focusin', (e) => {
   if (!e.target.matches(CALC_INPUTS)) return;
   calcTarget = e.target;
-  const bar = $('calc-bar');
   // 欄の上に出す（下だとキーボードに隠れやすいため）
-  e.target.closest('.pay-row, .reg-row, .guests').before(bar);
-  bar.hidden = false;
+  e.target.closest('.pay-row, .reg-row, .guests').before(calcBar);
+  calcBar.hidden = false;
 });
 document.addEventListener('focusout', (e) => {
   if (!e.target.matches(CALC_INPUTS)) return;
   commitFormula(e.target);
   setTimeout(() => {
-    if (!document.activeElement || !document.activeElement.matches(CALC_INPUTS)) $('calc-bar').hidden = true;
+    if (!document.activeElement || !document.activeElement.matches(CALC_INPUTS)) calcBar.hidden = true;
   }, 0);
 });
 document.addEventListener('keydown', (e) => {
@@ -181,12 +197,12 @@ document.addEventListener('keydown', (e) => {
   commitFormula(e.target);
 });
 // ボタンを押しても欄からカーソルが外れないように（マウスとタッチの両方）
-$('calc-bar').addEventListener('mousedown', (e) => e.preventDefault());
-$('calc-bar').addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
-$('calc-bar').addEventListener('click', (e) => {
+calcBar.addEventListener('mousedown', (e) => e.preventDefault());
+calcBar.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+calcBar.addEventListener('click', (e) => {
   const b = e.target.closest('[data-op]');
   const input = calcTarget;
-  if (!b || !input) return;
+  if (!b || !input || !input.isConnected) return; // 描き直しで消えた欄には書かない
   if (b.dataset.op === '=') return commitFormula(input);
   // 欄を開いた直後は全体が選ばれているので、置き換えずに後ろに足す
   let start = input.selectionStart ?? input.value.length;
