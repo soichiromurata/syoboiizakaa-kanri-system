@@ -6,6 +6,7 @@
  * Excelから取り込んだ旧形式のシート（現金・現金以外・客数のみ）にも、見出しを見て書き込める。
  *
  * 初回だけ setup() を実行して合言葉（API_KEY）を作ること。
+ * freee会計への月次の売上登録は Freee.gs（同じプロジェクトに別ファイルとして追加する）。
  */
 
 const TITLE = 'しょぼい居酒屋 murameshi';
@@ -41,6 +42,8 @@ function setup() {
 // ---------- 受け口 ----------
 
 function doGet(e) {
+  // freee で許可したあとに戻ってきたとき（Freee.gs）
+  if (e.parameter && (e.parameter.code || e.parameter.error) && e.parameter.state) return freeeCallback_(e);
   return handle_(() => {
     const p = e.parameter || {};
     checkKey_(p.key);
