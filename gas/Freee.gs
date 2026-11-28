@@ -1,14 +1,16 @@
 /**
  * freee会計への月次の売上登録（Google Apps Script）
  *
- * 毎月1日に、前月の月シート（例: 202611）を集計して freee会計 に取引を登録する。
- *   - 現金 …… 月末日付で1件、決済済（口座「現金」）。取引先「来店客(現金)」
- *   - クレジットカード・PayPay・メルペイ＋d払い・au PAY …… 月末日付で取引先ごとに1件ずつ、未決済（入金時に消し込む）
- * 登録した取引は「freee連携」シートに記録し、同じ月・同じ取引先を二重に登録しない。
+ * 毎月1日に、前月の月シート（例: 202611）を読んで freee会計 に取引を登録する。
+ * どの支払い方法も、売り上げた日ごとに、その日を取引日として1件ずつ登録する。
+ *   - 現金 …… 決済済（口座「現金」）。取引先「来店客(現金)」
+ *   - クレジットカード・PayPay・メルペイ＋d払い・au PAY …… 未決済（入金時に消し込む）
+ * 登録した取引は「freee連携」シートに記録し、同じ取引先・同じ取引日を二重に登録しない。
  *
  * 使い方（初回）
  *   1. freee のアプリ管理で、コールバックURLにこのスクリプトのウェブアプリURLを入れたアプリを作る
- *   2. Apps Script の「プロジェクトの設定 > スクリプト プロパティ」に FREEE_CLIENT_ID と FREEE_CLIENT_SECRET を入れる
+ *   2. Apps Script の「プロジェクトの設定 > スクリプト プロパティ」に FREEE_CLIENT_ID と FREEE_CLIENT_SECRET、
+ *      FREEE_REDIRECT_URI（「デプロイを管理」に出るウェブアプリのURL）を入れる
  *   3. スプレッドシートのメニュー「freee連携 > freeeと接続する」で許可する
  *   4. メニュー「freee連携 > 毎月1日の自動登録をオンにする」
  * Client ID・Secret はコードに書かない（リポジトリが公開のため）。
@@ -21,13 +23,14 @@ const FREEE = {
   cashWallet: '現金', // 現金売上の決済口座
   runHour: 10, // 毎月1日の何時ごろに登録するか（深夜の入力が終わってから）
   logSheet: 'freee連携',
-  // 取引先と、月シートのどの列を合計するか
+  // 取引先と、月シートのどの列を合計するか。
+  // monthly: true は1ヶ月分をまとめて月末日に1件、false は売り上げた日ごとに1件
   lines: [
-    { partner: '来店客(現金)', keys: ['cash'], paid: true },
-    { partner: '来店客(クレジットカード)', keys: ['credit'], paid: false },
-    { partner: '来店客(PayPay)', keys: ['paypay'], paid: false },
-    { partner: '来店客(メルペイ・d払い)', keys: ['merpay', 'dbarai'], paid: false },
-    { partner: '来店客(auPAY)', keys: ['aupay'], paid: false },
+    { partner: '来店客(現金)', keys: ['cash'], paid: true, monthly: false },
+    { partner: '来店客(クレジットカード)', keys: ['credit'], paid: false, monthly: false },
+    { partner: '来店客(PayPay)', keys: ['paypay'], paid: false, monthly: false },
+    { partner: '来店客(メルペイ・d払い)', keys: ['merpay', 'dbarai'], paid: false, monthly: false },
+    { partner: '来店客(auPAY)', keys: ['aupay'], paid: false, monthly: false },
   ],
 };
 const FREEE_AUTH_URL = 'https://accounts.secure.freee.co.jp/public_api/authorize';
@@ -112,77 +115,87 @@ function monthlyFreeeRegister() {
 
 /**
  * 指定した月（'YYYYMM'）の売上を freee に登録する。
- * すでに「freee連携」シートに記録がある取引先は飛ばすので、何度実行しても二重にならない。
- * 戻り値: { ym, registered: [...], skipped: [...], errors: [...] }
+ * すでに「freee連携」シートに記録がある取引（同じ取引先・同じ取引日）は飛ばすので、何度実行しても二重にならない。
+ * 戻り値: { ym, registered: [...], skipped: [...], errors: [...] }（どれも1取引ずつ）
  */
 function registerMonth_(ym) {
   const result = { ym, registered: [], skipped: [], errors: [] };
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    const sums = monthSums_(ym);
-    const issueDate = monthEnd_(ym);
-    const done = loggedPartners_(ym);
-    const todo = FREEE.lines
-      .map((line) => ({ ...line, amount: line.keys.reduce((s, k) => s + (sums[k] || 0), 0) }))
-      .filter((line) => {
-        if (done.has(line.partner)) return result.skipped.push({ partner: line.partner, reason: '登録済み' }), false;
-        if (line.amount <= 0) return result.skipped.push({ partner: line.partner, reason: '売上なし' }), false;
-        return true;
-      });
+    const items = monthItems_(ym);
+    const done = loggedDeals_(ym);
+    const todo = items.filter((item) => {
+      if (done.has(item.partner + '|' + item.date)) return result.skipped.push({ ...item, reason: '登録済み' }), false;
+      return true;
+    });
+    FREEE.lines.forEach((line) => {
+      if (!items.some((i) => i.partner === line.partner)) result.skipped.push({ partner: line.partner, amount: 0, reason: '売上なし' });
+    });
     if (!todo.length) return result;
 
     const master = freeeMaster_();
-    for (const line of todo) {
+    for (const item of todo) {
       try {
-        const partnerId = master.partners[normalizeName_(line.partner)];
-        if (!partnerId) throw new Error(`freeeに取引先「${line.partner}」が見つかりません`);
+        const partnerId = master.partners[normalizeName_(item.partner)];
+        if (!partnerId) throw new Error(`freeeに取引先「${item.partner}」が見つかりません`);
         const deal = {
           company_id: master.companyId,
-          issue_date: issueDate,
+          issue_date: item.date,
           type: 'income',
           partner_id: partnerId,
-          details: [
-            {
-              account_item_id: master.accountItemId,
-              tax_code: master.taxCode,
-              amount: line.amount,
-              description: `${ymLabel_(ym)}分 店舗売上（${line.partner.replace(/^来店客\(|\)$/g, '')}）`,
-            },
-          ],
+          details: [{ account_item_id: master.accountItemId, tax_code: master.taxCode, amount: item.amount, description: item.description }],
         };
-        if (line.paid) {
-          deal.payments = [
-            { date: issueDate, from_walletable_type: 'wallet', from_walletable_id: master.cashWalletId, amount: line.amount },
-          ];
+        if (item.paid) {
+          deal.payments = [{ date: item.date, from_walletable_type: 'wallet', from_walletable_id: master.cashWalletId, amount: item.amount }];
         }
         const res = freeeFetch_('post', '/deals', deal);
-        writeLog_(ym, line, res.deal.id, issueDate);
-        result.registered.push({ partner: line.partner, amount: line.amount, paid: line.paid, dealId: res.deal.id });
+        writeLog_(ym, item, res.deal.id);
+        result.registered.push({ ...item, dealId: res.deal.id });
       } catch (err) {
-        result.errors.push({ partner: line.partner, amount: line.amount, message: err.message });
+        result.errors.push({ ...item, message: err.message });
       }
     }
   } catch (err) {
-    result.errors.push({ partner: '（全体）', amount: 0, message: err.message });
+    result.errors.push({ partner: '（全体）', date: '', amount: 0, message: err.message });
   } finally {
     lock.releaseLock();
   }
   return result;
 }
 
-/** 月シートを読んで支払い方法ごとの合計を出す */
-function monthSums_(ym) {
+/**
+ * 月シートを読んで、登録する取引の一覧を作る（金額が0円のものは入れない）。
+ *   monthly: true の取引先 …… 1ヶ月の合計を月末日に1件
+ *   monthly: false の取引先 …… 売り上げた日ごとに1件（今はすべてこちら）
+ */
+function monthItems_(ym) {
   const sheet = getMonthSheet_(ym, false);
   if (!sheet) throw new Error(`「${ym}」のシートがありません`);
   const days = readMonth_(ym);
-  const sums = {};
-  PAYMENTS.forEach((p) => (sums[p.key] = days.reduce((s, d) => s + (d[p.key] || 0), 0)));
   const cashless = days.reduce((s, d) => s + (d.cashless || 0), 0);
   if (days.length && days[0].hasBreakdown === false && cashless > 0) {
     throw new Error(`「${ym}」は支払い方法の内訳がない旧形式のシートのため、キャッシュレスを取引先ごとに分けられません`);
   }
-  return sums;
+  const amountOf = (line, d) => line.keys.reduce((s, k) => s + (d[k] || 0), 0);
+  const name = (line) => line.partner.replace(/^来店客\(|\)$/g, '');
+  const items = [];
+  FREEE.lines.forEach((line) => {
+    if (line.monthly) {
+      const amount = days.reduce((s, d) => s + amountOf(line, d), 0);
+      if (amount > 0) {
+        items.push({ partner: line.partner, date: monthEnd_(ym), amount, paid: line.paid, description: `${ymLabel_(ym)}分 店舗売上（${name(line)}）` });
+      }
+    } else {
+      days.forEach((d) => {
+        const amount = amountOf(line, d);
+        if (amount > 0) {
+          items.push({ partner: line.partner, date: d.date, amount, paid: line.paid, description: `${dateLabel_(d.date)} 店舗売上（${name(line)}）` });
+        }
+      });
+    }
+  });
+  return items;
 }
 
 /** freee の事業所・取引先・勘定科目・税区分・現金口座の id をまとめて調べる */
@@ -207,6 +220,7 @@ function freeeMaster_() {
   return { companyId, partners, accountItemId: account.id, taxCode: tax.code, cashWalletId: wallet.id };
 }
 
+// 事業所は名前で探す（ほかの事業所、たとえば法人のほうに登録してしまわないように）
 function freeeCompanyId_() {
   const props = PropertiesService.getScriptProperties();
   const saved = props.getProperty('FREEE_COMPANY_ID');
@@ -214,7 +228,12 @@ function freeeCompanyId_() {
   const company = freeeFetch_('get', '/companies').companies.find(
     (c) => normalizeName_(c.display_name || c.name || '') === normalizeName_(FREEE.companyName)
   );
-  if (!company) throw new Error(`freeeに事業所「${FREEE.companyName}」が見つかりません`);
+  if (!company) {
+    throw new Error(
+      `freeeの事業所「${FREEE.companyName}」につながっていません。` +
+        `メニュー「freee連携 > freeeと接続する」から、許可するときに事業所「${FREEE.companyName}」を選んでつなぎ直してください`
+    );
+  }
   props.setProperty('FREEE_COMPANY_ID', String(company.id));
   return company.id;
 }
@@ -234,23 +253,26 @@ function logSheet_() {
   return sheet;
 }
 
-function loggedPartners_(ym) {
+/** その月に登録済みの取引を「取引先|取引日」の集合で返す */
+function loggedDeals_(ym) {
   const sheet = logSheet_();
   const n = sheet.getLastRow() - 1;
   if (n < 1) return new Set();
+  const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
+  const dateText = (v) => (v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(v));
   return new Set(
     sheet
-      .getRange(2, 1, n, 2)
+      .getRange(2, 1, n, 5)
       .getValues()
       .filter((r) => String(r[0]) === ym)
-      .map((r) => String(r[1]))
+      .map((r) => String(r[1]) + '|' + dateText(r[4]))
   );
 }
 
-function writeLog_(ym, line, dealId, issueDate) {
+function writeLog_(ym, item, dealId) {
   const sheet = logSheet_();
-  // 対象月は「202611」が数字にならないよう文字として入れる
-  sheet.appendRow(["'" + ym, line.partner, line.amount, line.paid ? '決済済' : '未決済', issueDate, dealId, new Date()]);
+  // 対象月・取引日は数字や日付に変わらないよう文字として入れる
+  sheet.appendRow(["'" + ym, item.partner, item.amount, item.paid ? '決済済' : '未決済', "'" + item.date, dealId, new Date()]);
 }
 
 // ---------- freee API ----------
@@ -311,14 +333,15 @@ function requestToken_(params) {
     FREEE_REFRESH_TOKEN: j.refresh_token, // freee はリフレッシュのたびに新しいものに変わる
     FREEE_EXPIRES_AT: String(Date.now() + (j.expires_in || 21600) * 1000),
   });
-  if (j.company_id) props.setProperty('FREEE_COMPANY_ID', String(j.company_id));
   return j.access_token;
 }
 
 function freeeClient_() {
   const props = PropertiesService.getScriptProperties();
-  const id = props.getProperty('FREEE_CLIENT_ID');
-  const secret = props.getProperty('FREEE_CLIENT_SECRET');
+  // コピーしたときに前後の空白やカギカッコが入っても動くように取り除く
+  const clean = (v) => (v || '').trim().replace(/^["'「]+|["'」]+$/g, '').trim();
+  const id = clean(props.getProperty('FREEE_CLIENT_ID'));
+  const secret = clean(props.getProperty('FREEE_CLIENT_SECRET'));
   if (!id || !secret) {
     throw new Error('スクリプト プロパティに FREEE_CLIENT_ID と FREEE_CLIENT_SECRET を入れてください');
   }
@@ -327,9 +350,16 @@ function freeeClient_() {
 
 // ---------- freee との接続（OAuth） ----------
 
-/** ウェブアプリのURL（freee のアプリのコールバックURLにこれを入れる） */
+/**
+ * freee から戻ってくるURL（freee のアプリのコールバックURLにこれを入れる）。
+ * スクリプト プロパティ FREEE_REDIRECT_URI があればそれを使う。
+ * 会社の Google アカウントでは ScriptApp が「/a/macros/会社のドメイン/」入りのURLを返し、
+ * 複数のアカウントでログインしていると開けないことがあるため、
+ * 「デプロイを管理」に出るURL（…/macros/s/…/exec）を入れておくのが確実。
+ */
 function freeeRedirectUri_() {
-  return ScriptApp.getService().getUrl();
+  const saved = (PropertiesService.getScriptProperties().getProperty('FREEE_REDIRECT_URI') || '').trim();
+  return saved || ScriptApp.getService().getUrl();
 }
 
 /** freee の許可画面のURLを作る。エディタから実行した場合はログに出す */
@@ -361,8 +391,15 @@ function freeeCallback_(e) {
     props.deleteProperty('FREEE_OAUTH_STATE');
     props.deleteProperty('FREEE_COMPANY_ID'); // 選んだ事業所で取り直す
     requestToken_({ grant_type: 'authorization_code', code: p.code, redirect_uri: freeeRedirectUri_() });
-    const companyId = freeeCompanyId_();
-    message = `freee連携が完了しました（事業所ID：${companyId}）。この画面は閉じてかまいません。`;
+    let companyId;
+    try {
+      companyId = freeeCompanyId_();
+    } catch (err) {
+      // 違う事業所を選んだときは、その接続を使わないよう消しておく
+      ['FREEE_ACCESS_TOKEN', 'FREEE_REFRESH_TOKEN', 'FREEE_EXPIRES_AT'].forEach((k) => props.deleteProperty(k));
+      throw err;
+    }
+    message = `freee連携が完了しました（事業所「${FREEE.companyName}」・ID：${companyId}）。この画面は閉じてかまいません。`;
   } catch (err) {
     message = err.message;
   }
@@ -411,6 +448,10 @@ function ymLabel_(ym) {
   return `${ym.slice(0, 4)}年${Number(ym.slice(4, 6))}月`;
 }
 
+function dateLabel_(date) {
+  return `${date.slice(0, 4)}年${Number(date.slice(5, 7))}月${Number(date.slice(8, 10))}日`;
+}
+
 // 全角・半角のかっこやスペースの違いを気にせず名前を比べる
 function normalizeName_(s) {
   return String(s)
@@ -426,18 +467,34 @@ function escapeHtml_(s) {
 
 function resultText_(r) {
   const yen = (n) => Number(n).toLocaleString('ja-JP') + '円';
+  // 取引先ごとに「件数・合計」にまとめる
+  const group = (list) => {
+    const map = new Map();
+    list.forEach((x) => {
+      const g = map.get(x.partner) || { partner: x.partner, paid: x.paid, count: 0, amount: 0 };
+      g.count++;
+      g.amount += x.amount || 0;
+      map.set(x.partner, g);
+    });
+    return [...map.values()];
+  };
   const out = [`【${ymLabel_(r.ym)}分のfreee登録】`];
   if (r.registered.length) {
     out.push('', '登録しました：');
-    r.registered.forEach((x) => out.push(`・${x.partner}　${yen(x.amount)}（${x.paid ? '決済済' : '未決済'}）`));
+    group(r.registered).forEach((g) =>
+      out.push(`・${g.partner}　${g.count}件　計${yen(g.amount)}（${g.paid ? '決済済' : '未決済'}）`)
+    );
   }
-  if (r.skipped.length) {
-    out.push('', '登録しなかったもの：');
-    r.skipped.forEach((x) => out.push(`・${x.partner}（${x.reason}）`));
+  const already = r.skipped.filter((x) => x.reason === '登録済み');
+  if (already.length) {
+    out.push('', '登録済みのため飛ばしたもの：');
+    group(already).forEach((g) => out.push(`・${g.partner}　${g.count}件`));
   }
+  const none = r.skipped.filter((x) => x.reason === '売上なし');
+  if (none.length) out.push('', '売上がなかった取引先：' + none.map((x) => x.partner).join('、'));
   if (r.errors.length) {
     out.push('', 'エラー：');
-    r.errors.forEach((x) => out.push(`・${x.partner}：${x.message}`));
+    r.errors.forEach((x) => out.push(`・${x.partner}${x.date ? '（' + dateLabel_(x.date) + '・' + yen(x.amount) + '）' : ''}：${x.message}`));
     out.push('', '直したあとで、メニュー「freee連携 > 月を指定してfreeeに登録する」から同じ月をもう一度登録してください（登録済みのものは二重になりません）。');
   }
   if (!r.registered.length && !r.errors.length) out.push('', '新しく登録するものはありませんでした。');
