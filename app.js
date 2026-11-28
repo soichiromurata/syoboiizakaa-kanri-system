@@ -16,7 +16,7 @@ const LEGACY_PAYMENTS = [
   { key: 'cashless', label: '現金以外' },
 ];
 // sw.js の VERSION と同じ値にする。設定画面に表示して、新しい版になっているか確かめられるように
-const APP_VERSION = 'v13';
+const APP_VERSION = 'v14';
 const DENOMS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 // この時刻より前は前日の営業日として扱う（深夜営業のため）
@@ -719,9 +719,17 @@ function renderEventDay() {
   const total = txs.reduce((s, t) => s + t.total, 0);
   const sync = $('ev-sync');
   const day = dayData(date);
-  if (!txs.length) [sync.textContent, sync.className] = ['まだ会計はありません', 'state'];
-  else if (day && day.pending) [sync.textContent, sync.className] = ['未送信です（電波が戻ったら自動で送ります）', 'state warn'];
+  const recorded = (ev.sent || {})[date];
+  const changed = recorded !== undefined ? recorded !== eventSignature(txs) : txs.length > 0;
+  if (!txs.length && recorded === undefined) [sync.textContent, sync.className] = ['まだ会計はありません', 'state'];
+  else if (changed) {
+    [sync.textContent, sync.className] = [
+      recorded === undefined ? 'まだスプレッドシートに記録していません' : '記録したあとに会計・取消がありました。もう一度記録してください',
+      'state warn',
+    ];
+  } else if (day && day.pending) [sync.textContent, sync.className] = ['未送信です（電波が戻ったら自動で送ります）', 'state warn'];
   else [sync.textContent, sync.className] = ['スプレッドシートに記録済み', 'state ok'];
+  $('ev-record').disabled = !changed;
 
   $('ev-kpis').innerHTML =
     kpi('イベント売上', yen(total), 'main') + kpi('客数（会計数）', txs.length + '人') + kpi('客単価', txs.length ? yen(total / txs.length) : '-');
@@ -764,17 +772,30 @@ function itemTotals(txs) {
 }
 
 // その日のイベント売上をまとめてスプレッドシートに送る（同じ日の記録は上書き）
-async function syncEventDay(date) {
+// 記録した内容の目印（会計数・合計・内訳）。今の会計と違えば「まだ記録していない」とわかる
+function eventSignature(txs) {
+  return `${txs.length}|${txs.reduce((s, t) => s + t.total, 0)}|${eventMemo(txs)}`;
+}
+function eventMemo(txs) {
+  return txs.length ? 'イベント：' + itemTotals(txs).map((i) => `${i.label}×${i.qty}`).join('、') : '';
+}
+
+// その日のイベント売上をまとめてスプレッドシートに記録する（「スプレッドシートに記録」ボタン）。
+// 全額現金・1回の会計＝客数1人で、その日の行を上書きする。入力画面でもその日が「記録済み」になる
+async function recordEventDay(date) {
   const txs = ev.days[date] || [];
-  const entry = { date, guests: txs.length, cashless: 0 };
+  const entry = { date, guests: txs.length, cashless: 0, memo: eventMemo(txs) };
   PAYMENTS.forEach((p) => (entry[p.key] = 0));
   entry.cash = txs.reduce((s, t) => s + t.total, 0);
-  entry.memo = txs.length ? 'イベント：' + itemTotals(txs).map((i) => `${i.label}×${i.qty}`).join('、') : '';
   enqueue(entry);
+  (ev.sent ||= {})[date] = eventSignature(txs);
+  saveEv();
   renderEventDay();
-  await flushQueue();
+  const err = await flushQueue();
   renderEventDay();
   if (currentDate === date && !dirty) loadDay(false);
+  if (!err) toast(`${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} のイベント売上を記録しました（${yen(entry.cash)}・${entry.guests}人）`);
+  else if (!(err instanceof ApiError)) toast('電波がないので端末に保存しました。つながったら自動で送ります');
 }
 
 // メニューをタップするたびにカゴに1個ずつ入れる（多すぎたらカゴの「−」で減らす）
@@ -810,12 +831,6 @@ $('ev-checkout').addEventListener('click', () => {
   }
   const date = evDate();
   const total = sumItems(cart);
-  // その日に店舗の売上がすでに記録されていたら、上書きしてよいか確認する
-  const day = dayData(date);
-  if (!(ev.days[date] || []).length && day && (day.recorded || day.pending) && salesOf(day) > 0) {
-    const ok = confirm(`この日はすでに ${yen(salesOf(day))} の売上が記録されています。\nイベントの売上で上書きしますか？`);
-    if (!ok) return;
-  }
   const now = new Date();
   (ev.days[date] ||= []).push({
     time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`,
@@ -827,7 +842,6 @@ $('ev-checkout').addEventListener('click', () => {
   cart = [];
   renderEvent();
   toast(`会計しました ${yen(total)}・${evDateSel ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}の` : '今日'}${count}人目`);
-  syncEventDay(date);
 });
 
 $('ev-history').addEventListener('click', (e) => {
@@ -839,7 +853,24 @@ $('ev-history').addEventListener('click', (e) => {
   ev.days[date].splice(Number(b.dataset.undo), 1);
   saveEv();
   renderEvent();
-  syncEventDay(date);
+});
+
+$('ev-record').addEventListener('click', () => {
+  if (!settings.url) {
+    toast('先に「設定」でスプレッドシートと接続してください');
+    return showView('settings');
+  }
+  const date = evDate();
+  const txs = ev.days[date] || [];
+  // その日に店舗の売上がすでに記録されていたら、上書きしてよいか確認する（イベントで記録した分は除く）
+  const day = dayData(date);
+  if ((ev.sent || {})[date] === undefined && day && (day.recorded || day.pending) && salesOf(day) > 0) {
+    const ok = confirm(`この日はすでに ${yen(salesOf(day))} の売上が記録されています。\nイベントの売上で上書きしますか？`);
+    if (!ok) return;
+  }
+  const total = txs.reduce((s, t) => s + t.total, 0);
+  if (!confirm(`${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} のイベント売上をスプレッドシートに記録します。\n現金 ${yen(total)}・客数 ${txs.length}人\nよろしいですか？`)) return;
+  recordEventDay(date);
 });
 
 document.querySelectorAll('[data-ev-day]').forEach((b) =>
