@@ -183,6 +183,7 @@ h2 { font-size: .9rem; color: var(--muted); margin: 18px 0 6px; font-weight: nor
 .ev-total { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 12px; }
 .ev-total strong { font-size: 1.7rem; color: var(--accent); font-variant-numeric: tabular-nums; }
 .ev-actions { padding: 8px 12px 0; }
+.ev-item-sum { margin-top: 10px; }
 .ev-sum-row { display: grid; grid-template-columns: 1fr auto 6.5em; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: .95rem; }
 .ev-sum-row:last-child { border-bottom: none; }
 .ev-hist { display: grid; grid-template-columns: 3.4em 1fr auto auto; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: .9rem; }
