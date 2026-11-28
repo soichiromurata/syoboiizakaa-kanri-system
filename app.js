@@ -16,7 +16,7 @@ const LEGACY_PAYMENTS = [
   { key: 'cashless', label: '現金以外' },
 ];
 // sw.js の VERSION と同じ値にする。設定画面に表示して、新しい版になっているか確かめられるように
-const APP_VERSION = 'v12';
+const APP_VERSION = 'v13';
 const DENOMS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 // この時刻より前は前日の営業日として扱う（深夜営業のため）
@@ -665,14 +665,22 @@ let ev = store.get('event', {
 });
 let cart = [];
 const saveEv = () => store.set('event', ev);
-const evDate = () => businessToday();
+// イベントの日付。null のあいだは「今日」（深夜5時までは前日）。アプリを開き直すと今日に戻る
+let evDateSel = null;
+const evDate = () => evDateSel || businessToday();
+function setEvDate(date) {
+  evDateSel = date === businessToday() ? null : date;
+  renderEvent();
+}
 const sumItems = (items) => items.reduce((s, i) => s + i.price * i.qty, 0);
 const sellable = () => ev.menu.filter((m) => m.name.trim() && m.price > 0);
 
 function renderEvent() {
   const date = evDate();
   const d = parseDate(date);
-  $('ev-title').textContent = `${d.getMonth() + 1}月${d.getDate()}日（${WEEKDAYS[d.getDay()]}）のイベント`;
+  $('ev-title').textContent = `${d.getMonth() + 1}月${d.getDate()}日（${WEEKDAYS[d.getDay()]}）`;
+  $('ev-date').value = date;
+  $('ev-date-note').hidden = date === businessToday();
   const items = sellable();
   if (!items.length) $('ev-setup').hidden = false;
   if (!$('ev-setup').hidden) renderMenuEdit();
@@ -818,7 +826,7 @@ $('ev-checkout').addEventListener('click', () => {
   const count = ev.days[date].length;
   cart = [];
   renderEvent();
-  toast(`会計しました ${yen(total)}・今日${count}人目`);
+  toast(`会計しました ${yen(total)}・${evDateSel ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}の` : '今日'}${count}人目`);
   syncEventDay(date);
 });
 
@@ -833,6 +841,12 @@ $('ev-history').addEventListener('click', (e) => {
   renderEvent();
   syncEventDay(date);
 });
+
+document.querySelectorAll('[data-ev-day]').forEach((b) =>
+  b.addEventListener('click', () => setEvDate(addDays(evDate(), Number(b.dataset.evDay))))
+);
+$('ev-date').addEventListener('change', () => $('ev-date').value && setEvDate($('ev-date').value));
+$('ev-today').addEventListener('click', () => setEvDate(businessToday()));
 
 // メニュー設定
 function renderMenuEdit() {
