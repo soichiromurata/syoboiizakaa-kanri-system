@@ -1,6 +1,6 @@
 // 画面のファイルを端末にキャッシュして、電波がなくても開けるようにする。
 // ファイルを更新したら VERSION を上げること（app.js の APP_VERSION も同じ値に）。
-const VERSION = 'v12';
+const VERSION = 'v13';
 const CACHE = 'murameshi-' + VERSION;
 const FILES = [
   './',
@@ -40,6 +40,9 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     fetch(e.request.url, { cache: 'no-cache' })
       .then((res) => {
+        // 公開先が止まっていて「ページがありません（404）」などが返ってきたときは、
+        // 保存している画面を上書きせず、そちらを使う
+        if (!res.ok) return caches.match(e.request, { ignoreSearch: true }).then((cached) => cached || res);
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));
         return res;

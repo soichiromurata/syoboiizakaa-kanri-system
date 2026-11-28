@@ -88,9 +88,18 @@
     <!-- イベント（祭りなどでの販売） -->
     <section id="view-event" class="view">
       <div class="ev-head">
-        <strong id="ev-title"></strong>
+        <strong>イベント</strong>
         <button type="button" id="ev-setup-toggle" class="secondary small">メニュー設定</button>
       </div>
+      <div class="date-nav">
+        <button type="button" class="icon-btn" data-ev-day="-1" aria-label="前の日">◀</button>
+        <label class="date-label">
+          <input type="date" id="ev-date">
+          <span id="ev-title"></span>
+        </label>
+        <button type="button" class="icon-btn" data-ev-day="1" aria-label="次の日">▶</button>
+      </div>
+      <p id="ev-date-note" class="state warn" hidden>今日ではない日付です <button type="button" id="ev-today" class="secondary small">今日に戻す</button></p>
 
       <div id="ev-setup" class="card form" hidden>
         <p class="hint">売るメニューの名前と値段を入れてください。</p>
@@ -110,7 +119,7 @@
         </div>
       </div>
 
-      <h2>今日のイベント売上</h2>
+      <h2 id="ev-day-heading">この日のイベント売上</h2>
       <p id="ev-sync" class="state"></p>
       <div id="ev-kpis" class="kpis"></div>
       <div id="ev-item-sum" class="card"></div>
