@@ -16,7 +16,7 @@ const LEGACY_PAYMENTS = [
   { key: 'cashless', label: '現金以外' },
 ];
 // sw.js の VERSION と同じ値にする。設定画面に表示して、新しい版になっているか確かめられるように
-const APP_VERSION = 'v14';
+const APP_VERSION = 'v15';
 const DENOMS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 // この時刻より前は前日の営業日として扱う（深夜営業のため）
@@ -400,7 +400,7 @@ function renderEntryState() {
   let text = '', cls = '';
   if (day && day.pending) [text, cls] = ['未送信です（電波が戻ったら自動で送ります）', 'warn'];
   else if (day && day.recorded) [text, cls] = ['スプレッドシートに記録済み（直して記録し直せます）', 'ok'];
-  else if (months[ym]) text = 'まだ記録されていません';
+  else if (months[ym]) text = 'まだ記録されていません（休みの日も0のまま記録してください）';
   else text = settings.url ? 'スプレッドシートを確認中…' : '「設定」でスプレッドシートと接続してください';
   if (isLegacyMonth(ym)) text += ' ／ この月は旧形式のシートです';
   if (dirty) [text, cls] = ['入力中（まだ記録していません）', 'warn'];
@@ -522,6 +522,7 @@ function drawMonth(ym) {
     state.className = 'state';
     $('m-kpis').innerHTML = $('m-pays').innerHTML = '';
     $('m-days').innerHTML = '<div class="empty">データがありません</div>';
+    $('m-missing-wrap').hidden = true;
     return;
   }
   // 未送信の記録も重ねて表示する
@@ -542,6 +543,17 @@ function drawMonth(ym) {
     kpi('客単価', guests ? yen(total / guests) : '-') +
     kpi('営業日数', open.length + '日') +
     kpi('1日平均売上', open.length ? yen(total / open.length) : '-');
+
+  // まだ入力していない日（今日の営業日まで）。休みの日も0で記録しないと freee に登録されない
+  const today = businessToday();
+  const missing = days.filter((d) => d.date <= today && !d.recorded && !d.pending);
+  $('m-missing-wrap').hidden = !missing.length;
+  $('m-missing').innerHTML = missing
+    .map((d) => {
+      const dt = parseDate(d.date);
+      return `<button type="button" data-date="${d.date}">${dt.getMonth() + 1}/${dt.getDate()}（${WEEKDAYS[dt.getDay()]}）</button>`;
+    })
+    .join('');
 
   const legacy = isLegacyMonth(ym);
   const pays = legacy ? LEGACY_PAYMENTS : PAYMENTS;
@@ -579,6 +591,12 @@ document.querySelectorAll('[data-month]').forEach((b) =>
   })
 );
 $('m-reload').addEventListener('click', () => renderMonth('force'));
+$('m-missing').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-date]');
+  if (!btn) return;
+  showView('entry');
+  changeDate(btn.dataset.date);
+});
 $('m-days').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-date]');
   if (!btn) return;

@@ -135,7 +135,11 @@ function readMonth_(ym) {
     PAYMENTS.forEach((p) => (day[p.key] = n(get(r, p.label))));
     day.cashless = cols['現金以外'] ? n(get(r, '現金以外')) : CASHLESS_KEYS.reduce((s, k) => s + day[k], 0);
     day.hasBreakdown = PAYMENTS.some((p) => p.key !== 'cash' && cols[p.label]);
-    day.recorded = day.cash + day.cashless + day.guests > 0 || get(r, '更新日時') !== '';
+    // 入力済みかどうか：アプリで記録した（更新日時がある）か、入力する欄に何か入っている（0も含む）。
+    // 休みの日も 0 を入れれば入力済みになる。数式の列（現金以外・店舗売上など）は見ない
+    const inputLabels = [...PAYMENTS.map((p) => p.label), '客数', ...(day.hasBreakdown ? [] : ['現金以外'])];
+    const filled = inputLabels.some((label) => cols[label] && get(r, label) !== '' && get(r, label) !== null);
+    day.recorded = get(r, '更新日時') !== '' || filled;
     days.push(day);
   }
   return days;

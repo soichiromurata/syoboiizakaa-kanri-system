@@ -6,13 +6,15 @@
  *   - 現金 …… 決済済（口座「現金」）。取引先「来店客(現金)」
  *   - クレジットカード・PayPay・メルペイ＋d払い・au PAY …… 未決済（入金時に消し込む）
  * 登録した取引は「freee連携」シートに記録し、同じ取引先・同じ取引日を二重に登録しない。
+ * 月の全部の日（休みで0円の日も含む）の入力がそろうまでは登録しない。自動登録は毎日10時ごろに
+ * 前月分を確かめ、そろっていなければ未入力の日をメールで知らせ、そろった日に登録して月を確定する。
  *
  * 使い方（初回）
  *   1. freee のアプリ管理で、コールバックURLにこのスクリプトのウェブアプリURLを入れたアプリを作る
  *   2. Apps Script の「プロジェクトの設定 > スクリプト プロパティ」に FREEE_CLIENT_ID と FREEE_CLIENT_SECRET、
  *      FREEE_REDIRECT_URI（「デプロイを管理」に出るウェブアプリのURL）を入れる
  *   3. スプレッドシートのメニュー「freee連携 > freeeと接続する」で許可する
- *   4. メニュー「freee連携 > 毎月1日の自動登録をオンにする」
+ *   4. メニュー「freee連携 > 自動登録をオンにする」
  * Client ID・Secret はコードに書かない（リポジトリが公開のため）。
  */
 
@@ -21,7 +23,8 @@ const FREEE = {
   accountItem: '売上高', // 勘定科目
   taxName: '課税売上10%', // 税区分
   cashWallet: '現金', // 現金売上の決済口座
-  runHour: 10, // 毎月1日の何時ごろに登録するか（深夜の入力が終わってから）
+  runHour: 10, // 毎日何時ごろに前月分を確かめるか（深夜の入力が終わってから）
+  remindEveryDays: 3, // 未入力の日が同じままなら、お知らせは何日おきにするか
   logSheet: 'freee連携',
   // 取引先と、月シートのどの列を合計するか。
   // monthly: true は1ヶ月分をまとめて月末日に1件、false は売り上げた日ごとに1件
@@ -46,7 +49,7 @@ function onOpen() {
     .addItem('月を指定してfreeeに登録する', 'menuRegisterMonth')
     .addSeparator()
     .addItem('freeeと接続する（初回・つながらなくなったとき）', 'menuAuthorize')
-    .addItem('毎月1日の自動登録をオンにする', 'installMonthlyTrigger')
+    .addItem('自動登録をオンにする（毎日10時に前月分を確認）', 'installMonthlyTrigger')
     .addItem('接続の状態を確認する', 'menuStatus')
     .addToUi();
 }
@@ -84,15 +87,17 @@ function menuStatus() {
   SpreadsheetApp.getUi().alert('freee連携', freeeStatus(), SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
-// ---------- 毎月の自動登録 ----------
+// ---------- 自動登録 ----------
 
-/** 毎月1日に monthlyFreeeRegister を動かす予約を入れる（何度押しても1つだけ） */
+/** 毎日10時ごろに monthlyFreeeRegister を動かす予約を入れる（何度押しても1つだけ） */
 function installMonthlyTrigger() {
   ScriptApp.getProjectTriggers()
     .filter((t) => t.getHandlerFunction() === 'monthlyFreeeRegister')
     .forEach((t) => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('monthlyFreeeRegister').timeBased().onMonthDay(1).atHour(FREEE.runHour).create();
-  const msg = `毎月1日の${FREEE.runHour}時ごろに、前月分をfreeeに自動で登録します。結果はメールでお知らせします。`;
+  ScriptApp.newTrigger('monthlyFreeeRegister').timeBased().everyDays(1).atHour(FREEE.runHour).create();
+  const msg =
+    `毎日${FREEE.runHour}時ごろに前月分を確かめ、全部の日（休みで0円の日も含む）の入力がそろっていたら freee に登録します。` +
+    'そろっていなければ、未入力の日をメールでお知らせします。';
   try {
     SpreadsheetApp.getUi().alert('freee連携', msg, SpreadsheetApp.getUi().ButtonSet.OK);
   } catch (e) {
@@ -100,15 +105,38 @@ function installMonthlyTrigger() {
   }
 }
 
-/** 毎月1日に自動で動く。前月分を登録して、結果をメールで知らせる */
+/**
+ * 毎日自動で動く。前月分がまだ確定していなければ、入力がそろっているか確かめて登録する。
+ *   そろっていない …… 未入力の日をメールで知らせる（同じ内容なら remindEveryDays 日おき）
+ *   そろっている …… 登録して結果をメールで知らせ、エラーがなければその月を確定（次からは何もしない）
+ */
 function monthlyFreeeRegister() {
   const ym = previousMonth_();
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('FREEE_DONE_' + ym)) return;
   const result = registerMonth_(ym);
   const to = Session.getEffectiveUser().getEmail();
+  const link = `\n\nスプレッドシート：${SpreadsheetApp.getActive().getUrl()}`;
+
+  if (result.missing) {
+    const sig = result.missing.join(',');
+    const last = JSON.parse(props.getProperty('FREEE_REMIND_' + ym) || '{}');
+    const days = (Date.now() - (last.at || 0)) / (24 * 60 * 60 * 1000);
+    if (sig === last.sig && days < FREEE.remindEveryDays - 0.1) return;
+    props.setProperty('FREEE_REMIND_' + ym, JSON.stringify({ sig, at: Date.now() }));
+    if (to) MailApp.sendEmail(to, `【入力待ち】${ymLabel_(ym)}分に未入力の日があります（freeeにはまだ登録していません）`, resultText_(result) + link);
+    return;
+  }
+  if (!result.errors.length) {
+    props.setProperty('FREEE_DONE_' + ym, new Date().toISOString());
+    props.deleteProperty('FREEE_REMIND_' + ym);
+  }
+  // 新しく登録したものもエラーもなければ（すでに全部登録済み）、メールは送らない
+  if (!result.registered.length && !result.errors.length) return;
   const subject = result.errors.length
     ? `【要確認】freeeへの${ymLabel_(ym)}分の売上登録でエラーがありました`
-    : `freeeに${ymLabel_(ym)}分の売上を登録しました`;
-  if (to) MailApp.sendEmail(to, subject, resultText_(result) + `\n\nスプレッドシート：${SpreadsheetApp.getActive().getUrl()}`);
+    : `freeeに${ymLabel_(ym)}分の売上を登録しました（月の売上を確定）`;
+  if (to) MailApp.sendEmail(to, subject, resultText_(result) + link);
 }
 
 // ---------- 登録の本体 ----------
@@ -123,6 +151,9 @@ function registerMonth_(ym) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
+    // 全部の日の入力がそろうまでは登録しない（休みで0円の日も入力が必要）
+    const missing = missingDays_(ym);
+    if (missing.length) return { ...result, missing };
     const items = monthItems_(ym);
     const done = loggedDeals_(ym);
     const todo = items.filter((item) => {
@@ -162,6 +193,14 @@ function registerMonth_(ym) {
     lock.releaseLock();
   }
   return result;
+}
+
+/** その月でまだ入力されていない日（'YYYY-MM-DD' の一覧）。シートがなければ全部の日 */
+function missingDays_(ym) {
+  if (!getMonthSheet_(ym, false)) throw new Error(`「${ym}」のシートがありません`);
+  return readMonth_(ym)
+    .filter((d) => !d.recorded)
+    .map((d) => d.date);
 }
 
 /**
@@ -416,7 +455,17 @@ function freeeStatus() {
   lines.push('freeeとの接続：' + (props.getProperty('FREEE_REFRESH_TOKEN') ? '接続済み' : '未接続'));
   lines.push('事業所ID：' + (props.getProperty('FREEE_COMPANY_ID') || '-'));
   const auto = ScriptApp.getProjectTriggers().some((t) => t.getHandlerFunction() === 'monthlyFreeeRegister');
-  lines.push('毎月1日の自動登録：' + (auto ? `オン（${FREEE.runHour}時ごろ）` : 'オフ'));
+  lines.push('自動登録：' + (auto ? `オン（毎日${FREEE.runHour}時ごろ、前月分の入力がそろったら登録）` : 'オフ'));
+  try {
+    const ym = previousMonth_();
+    if (props.getProperty('FREEE_DONE_' + ym)) lines.push(`${ymLabel_(ym)}分：確定済み（freeeに登録済み）`);
+    else if (getMonthSheet_(ym, false)) {
+      const missing = missingDays_(ym);
+      lines.push(`${ymLabel_(ym)}分：` + (missing.length ? `未入力の日が${missing.length}日あります` : '入力はそろっています（次の自動登録で登録します）'));
+    }
+  } catch (err) {
+    // シートがない月などは表示しない
+  }
   lines.push('freeeのアプリのコールバックURL：' + freeeRedirectUri_());
   if (props.getProperty('FREEE_REFRESH_TOKEN')) {
     try {
@@ -479,6 +528,20 @@ function resultText_(r) {
     return [...map.values()];
   };
   const out = [`【${ymLabel_(r.ym)}分のfreee登録】`];
+  if (r.missing) {
+    const wd = ['日', '月', '火', '水', '木', '金', '土'];
+    const label = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}（${wd[new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)).getDay()]}）`;
+    out.push(
+      '',
+      `未入力の日が${r.missing.length}日あるため、まだfreeeに登録していません。`,
+      '',
+      '未入力の日：' + r.missing.map(label).join('、'),
+      '',
+      '休みなどで売上が0円の日も、アプリで0のまま「スプレッドシートに記録」を押すか、スプレッドシートのその日の欄に0を入れてください。',
+      `全部の日がそろうと、次の${FREEE.runHour}時ごろに自動で登録します（メニューから手動で登録することもできます）。`
+    );
+    return out.join('\n');
+  }
   if (r.registered.length) {
     out.push('', '登録しました：');
     group(r.registered).forEach((g) =>
